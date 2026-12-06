@@ -56,6 +56,40 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return body.data as T
 }
 
+export interface TileShareRequest {
+  regions: string
+  layers: string[]
+  scope: 'regions' | 'bbox'
+  days: number
+  minLon?: number
+  minLat?: number
+  maxLon?: number
+  maxLat?: number
+}
+
+export interface TileShareLink {
+  token: string
+  expiresAt: string
+  tilejsonPath: string
+  xyzTemplate: string
+  layers: string[]
+  layerDetails: { id: string; label: string; minzoom: number; maxzoom: number }[]
+  regions: string[]
+  scope: string
+  bounds: number[]
+  minzoom: number
+  maxzoom: number
+  crs: string
+  hasFeatures: boolean
+}
+
+export function createTileShare(body: TileShareRequest) {
+  return api<TileShareLink>('/api/v1/geo/tiles/shares', {
+    method: 'POST',
+    body: JSON.stringify(body)
+  })
+}
+
 export interface ExportRequestBody {
   regions: string
   layers: string[]

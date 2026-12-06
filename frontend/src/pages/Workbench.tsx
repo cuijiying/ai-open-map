@@ -4,6 +4,7 @@ import { Button, message } from 'antd'
 import { api, clearSession, loadSession } from '../api'
 import ChatPanel from '../components/ChatPanel'
 import ExportPanel from '../components/ExportPanel'
+import TileSharePanel from '../components/TileSharePanel'
 import JobPanel from '../components/JobPanel'
 import LayerPanel from '../components/LayerPanel'
 import MapView from '../components/MapView'
@@ -580,6 +581,7 @@ export default function Workbench() {
               onRetry={retryJob}
             />
             <ExportPanel regions={mapRegions} bbox={bbox} visible={visible} />
+            <TileSharePanel regions={mapRegions} bbox={bbox} visible={visible} />
             </>
           ) : null}
           {dock === 'style' ? (
