@@ -242,6 +242,8 @@ button, input { font-family: inherit; }
 .log-list { max-height: 180px; overflow: auto; margin-top: 8px; }
 .log-error { color: #ffb4ab; }
 
+.sheet .panel + .panel { border-top: 1px solid var(--line); }
+.export-note { margin-top: 8px; }
 .quick { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .chip {
   border: 1px solid var(--line);

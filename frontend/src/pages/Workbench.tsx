@@ -3,6 +3,7 @@ import { BgColorsOutlined, DatabaseOutlined, MessageOutlined, AppstoreOutlined }
 import { Button, message } from 'antd'
 import { api, clearSession, loadSession } from '../api'
 import ChatPanel from '../components/ChatPanel'
+import ExportPanel from '../components/ExportPanel'
 import JobPanel from '../components/JobPanel'
 import LayerPanel from '../components/LayerPanel'
 import MapView from '../components/MapView'
@@ -552,6 +553,7 @@ export default function Workbench() {
             }} />
           ) : null}
           {dock === 'data' ? (
+            <>
             <JobPanel
               regions={regions}
               regionCode={regionCode}
@@ -577,6 +579,8 @@ export default function Workbench() {
               onCancel={cancelJob}
               onRetry={retryJob}
             />
+            <ExportPanel regions={mapRegions} bbox={bbox} visible={visible} />
+            </>
           ) : null}
           {dock === 'style' ? (
             <StylePanel

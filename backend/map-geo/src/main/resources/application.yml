@@ -2,7 +2,7 @@ server:
   port: 8082
   compression:
     enabled: true
-    mime-types: application/json,application/vnd.mapbox-vector-tile
+    mime-types: application/json,application/geo+json,application/vnd.google-earth.kml+xml,application/vnd.mapbox-vector-tile
 
 spring:
   application:
