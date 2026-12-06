@@ -55,3 +55,49 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   }
   return body.data as T
 }
+
+export interface ExportRequestBody {
+  regions: string
+  layers: string[]
+  format: 'geojson' | 'shp' | 'kml'
+  scope: 'regions' | 'bbox'
+  minLon?: number
+  minLat?: number
+  maxLon?: number
+  maxLat?: number
+}
+
+export async function downloadExport(body: ExportRequestBody): Promise<string> {
+  const response = await fetch('/api/v1/geo/export', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeader()
+    },
+    body: JSON.stringify(body)
+  })
+  if (response.status === 401) {
+    clearSession()
+    if (!window.location.pathname.startsWith('/login')) {
+      window.location.assign('/login')
+    }
+    throw new Error('请先登录')
+  }
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null)
+    throw new Error(payload?.message || `导出失败（${response.status}）`)
+  }
+  const blob = await response.blob()
+  const disposition = response.headers.get('Content-Disposition') || ''
+  const matched = /filename="([^"]+)"/.exec(disposition)
+  const filename = matched?.[1] || 'aomap-export'
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(url)
+  return filename
+}

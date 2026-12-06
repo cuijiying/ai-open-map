@@ -13,6 +13,18 @@ export interface LayerCount {
   count: number
 }
 
+export interface ExportPreview {
+  regions: string[]
+  scope: 'regions' | 'bbox' | string
+  bbox?: number[]
+  crs: string
+  limit: number
+  total: number
+  exceedsLimit: boolean
+  layers: { layer: string; label: string; count: number; empty: boolean }[]
+  formats: string[]
+}
+
 export interface JobView {
   id: number
   regionCode: string
