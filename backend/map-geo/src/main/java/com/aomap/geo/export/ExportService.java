@@ -4,6 +4,7 @@ import com.aomap.common.geo.Layers;
 import com.aomap.common.geo.Regions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
@@ -20,6 +21,7 @@ public class ExportService {
     private final FeatureExportSource source;
     private final int maxFeatures;
 
+    @Autowired
     public ExportService(FeatureExportSource source) {
         this(source, ExportLimits.MAX_FEATURES);
     }
