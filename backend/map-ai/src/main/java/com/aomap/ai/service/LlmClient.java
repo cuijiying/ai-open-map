@@ -12,7 +12,9 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 @Component
 public class LlmClient {
@@ -25,9 +27,28 @@ public class LlmClient {
     }
 
     public String complete(String baseUrl, String apiKey, String model, double temperature, String protocol, List<Message> messages) {
+        Completion completion = dispatch(baseUrl, apiKey, model, temperature, protocol, messages, false);
+        if (completion.content().isBlank()) {
+            throw new IllegalStateException("模型没有返回内容");
+        }
+        return completion.content();
+    }
+
+    public Completion completeWithTools(String baseUrl, String apiKey, String model, double temperature, String protocol, List<Message> messages) {
+        try {
+            return dispatch(baseUrl, apiKey, model, temperature, protocol, messages, true);
+        } catch (IllegalStateException ex) {
+            if (toolRejected(ex.getMessage())) {
+                return dispatch(baseUrl, apiKey, model, temperature, protocol, messages, false);
+            }
+            throw ex;
+        }
+    }
+
+    private Completion dispatch(String baseUrl, String apiKey, String model, double temperature, String protocol, List<Message> messages, boolean tools) {
         try {
             boolean responses = responsesApi(protocol);
-            ObjectNode body = responses ? responsesBody(model, temperature, messages) : chatBody(model, temperature, messages);
+            ObjectNode body = responses ? responsesBody(model, temperature, messages, tools) : chatBody(model, temperature, messages, tools);
             HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(requestUrl(baseUrl, protocol)))
                     .timeout(Duration.ofSeconds(90))
                     .header("Content-Type", "application/json")
@@ -39,11 +60,13 @@ public class LlmClient {
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 throw new IllegalStateException(explainHttpError(response.statusCode(), response.body()));
             }
-            String content = readContent(objectMapper.readTree(response.body()));
-            if (content.isBlank()) {
+            JsonNode root = objectMapper.readTree(response.body());
+            String content = readContent(root);
+            List<ToolCall> calls = readToolCalls(root);
+            if (content.isBlank() && calls.isEmpty()) {
                 throw new IllegalStateException("模型没有返回内容");
             }
-            return content;
+            return new Completion(content, calls);
         } catch (IllegalStateException | IllegalArgumentException ex) {
             throw ex;
         } catch (HttpTimeoutException ex) {
@@ -51,6 +74,14 @@ public class LlmClient {
         } catch (Exception ex) {
             throw new IllegalStateException(explainTransport(ex), ex);
         }
+    }
+
+    static boolean toolRejected(String message) {
+        if (message == null) {
+            return false;
+        }
+        String lower = message.toLowerCase(Locale.ROOT);
+        return lower.contains("tool") || lower.contains("function");
     }
 
     static boolean responsesApi(String protocol) {
@@ -89,6 +120,29 @@ public class LlmClient {
         return root.path("choices").path(0).path("message").path("content").asText("").trim();
     }
 
+    static List<ToolCall> readToolCalls(JsonNode root) {
+        List<ToolCall> calls = new ArrayList<>();
+        if (root == null) {
+            return calls;
+        }
+        for (JsonNode call : root.path("choices").path(0).path("message").path("tool_calls")) {
+            addCall(calls, call.path("function").path("name").asText(""), call.path("function").path("arguments").asText(""));
+        }
+        for (JsonNode item : root.path("output")) {
+            if ("function_call".equals(item.path("type").asText())) {
+                addCall(calls, item.path("name").asText(""), item.path("arguments").asText(""));
+            }
+        }
+        return calls;
+    }
+
+    private static void addCall(List<ToolCall> calls, String name, String arguments) {
+        if (name == null || name.isBlank()) {
+            return;
+        }
+        calls.add(new ToolCall(name.trim(), arguments == null ? "" : arguments));
+    }
+
     static String explainHttpError(int status, String body) {
         String detail = redact(extractError(body));
         return switch (status) {
@@ -102,10 +156,13 @@ public class LlmClient {
         };
     }
 
-    private ObjectNode responsesBody(String model, double temperature, List<Message> messages) {
+    private ObjectNode responsesBody(String model, double temperature, List<Message> messages, boolean tools) {
         ObjectNode body = objectMapper.createObjectNode();
         body.put("model", model);
         body.put("temperature", temperature);
+        if (tools) {
+            body.set("tools", AssistantTools.responsesTools(objectMapper));
+        }
         StringBuilder instructions = new StringBuilder();
         ArrayNode input = body.putArray("input");
         for (Message message : messages) {
@@ -126,11 +183,15 @@ public class LlmClient {
         return body;
     }
 
-    private ObjectNode chatBody(String model, double temperature, List<Message> messages) {
+    private ObjectNode chatBody(String model, double temperature, List<Message> messages, boolean tools) {
         ObjectNode body = objectMapper.createObjectNode();
         body.put("model", model);
         body.put("temperature", temperature);
         body.put("stream", false);
+        if (tools) {
+            body.set("tools", AssistantTools.chatTools(objectMapper));
+            body.put("tool_choice", "auto");
+        }
         ArrayNode array = body.putArray("messages");
         for (Message message : messages) {
             ObjectNode node = array.addObject();
@@ -224,5 +285,11 @@ public class LlmClient {
     }
 
     public record Message(String role, String content) {
+    }
+
+    public record ToolCall(String name, String arguments) {
+    }
+
+    public record Completion(String content, List<ToolCall> toolCalls) {
     }
 }

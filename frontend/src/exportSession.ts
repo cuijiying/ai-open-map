@@ -7,6 +7,20 @@ export type BBox = [number, number, number, number]
 
 const MAX_ADMINS = 300
 
+export interface ExportIntent {
+  id: number
+  format?: 'geojson' | 'shp' | 'kml'
+  scope?: ExportScopeMode
+  layers?: string[]
+  adminLevel?: AdminLevelFilter
+  adminNames?: string[]
+  regionCodes?: string[]
+  run: boolean
+  draw?: boolean
+}
+
+let exportIntentSeq = 1
+
 interface ExportUiState {
   active: boolean
   scope: ExportScopeMode
@@ -18,6 +32,7 @@ interface ExportUiState {
   sample: GeoJSON.FeatureCollection | null
   sampleTotal: number
   sampleReady: boolean
+  intent: ExportIntent | null
   setActive: (active: boolean) => void
   setScope: (scope: ExportScopeMode) => void
   setAdminIds: (ids: string[]) => void
@@ -27,6 +42,7 @@ interface ExportUiState {
   setBox: (box: BBox | null) => void
   setDraw: (draw: boolean) => void
   setSampleResult: (sample: GeoJSON.FeatureCollection | null, total: number, ready: boolean) => void
+  requestExport: (intent: Omit<ExportIntent, 'id'>) => void
 }
 
 export const useExportSession = create<ExportUiState>((set) => ({
@@ -40,6 +56,7 @@ export const useExportSession = create<ExportUiState>((set) => ({
   sample: null,
   sampleTotal: 0,
   sampleReady: false,
+  intent: null,
   setActive: (active) => set(active
     ? { active }
     : { active: false, draw: false, sample: null, sampleTotal: 0, sampleReady: false }),
@@ -58,5 +75,6 @@ export const useExportSession = create<ExportUiState>((set) => ({
   setCatalog: (catalog) => set({ catalog }),
   setBox: (box) => set({ box }),
   setDraw: (draw) => set({ draw }),
-  setSampleResult: (sample, sampleTotal, sampleReady) => set({ sample, sampleTotal, sampleReady })
+  setSampleResult: (sample, sampleTotal, sampleReady) => set({ sample, sampleTotal, sampleReady }),
+  requestExport: (intent) => set({ intent: { ...intent, id: exportIntentSeq++ } })
 }))

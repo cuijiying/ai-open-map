@@ -350,8 +350,24 @@ button, input { font-family: inherit; }
 .bubble-table-title { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
 .bubble-table table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .bubble-table th, .bubble-table td { border-bottom: 1px solid var(--line); padding: 4px 6px; text-align: left; }
+.bubble-note { margin-top: 6px; color: var(--ice); font-size: 13px; }
+.choice-row { margin-top: 8px; }
 .composer { display: flex; gap: 8px; align-items: flex-end; }
 .composer .ant-input { flex: 1; border-radius: 12px; }
+.composer-tools { display: flex; flex-direction: column; gap: 6px; }
+.mic, .mute {
+  height: 32px;
+  min-width: 52px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+.mic.listening { border-color: #f87171; color: #fecaca; background: rgba(248, 113, 113, 0.16); }
+.mute.off { opacity: 0.55; }
+.mic:disabled, .mute:disabled { opacity: 0.4; cursor: default; }
+.voice-error { margin: 0 0 8px; color: #ffb4ab; font-size: 12px; line-height: 1.45; }
 .send {
   height: 36px;
   padding: 0 14px;

@@ -5,23 +5,28 @@ import com.aomap.common.geo.Regions;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 public class RuleDialogueEngine {
 
     public static final String HELP = """
-            我可以帮你操作地图。未配置模型时，直接说这些指令即可：
+            我可以帮你把页面上的操作做完。未配置模型时，直接说这些指令即可：
             · 显示道路 / 水系 / 建筑 / 铁路 / 土地利用 / 兴趣点 / 地名 / 行政区划
             · 只显示高速公路，或隐藏建筑
-            · 定位到合肥、杭州、成都，或各省名称
-            · 统计道路数量，或查找大学
-            · 分析当前视野内的道路里程
-            · 重置地图
-            · 切换深色、影像、纸图或素底风格，也可以把道路改成红色
-            配置 OpenAI 兼容模型后，也可以用自己的话提问。""";
+            · 定位到合肥、杭州、成都，或各省名称；放大、缩小、回到全国
+            · 勾选安徽和浙江，或缩放到已选省份
+            · 统计道路数量，查找大学，分析当前视野内的道路里程
+            · 导出当前视野的 GeoJSON，或按市导出合肥的道路
+            · 生成道路的矢量切片，复制 TileJSON
+            · 下载安徽省的数据，预生成低缩放瓦片
+            · 切换深色、影像、纸图或素底风格，把道路改成红色，关闭注记
+            · 打开图层、数据或风格面板，保存项目，退出登录
+            说得不清楚时我会先问一句。配置模型后也可以用自己的话。右下角麦克风可以语音输入。""";
 
     private static final List<String> DEFAULT_LAYERS = List.of("highway", "waterway", "water", "place", "boundary");
 
@@ -124,6 +129,10 @@ public class RuleDialogueEngine {
         if (containsAny(text, "清除标记", "清空标记")) {
             return Optional.of(new DialoguePlan("已清除地图标记。", List.of(action("clear_markers", null, null)), List.of()));
         }
+        Optional<DialoguePlan> page = pagePlan(text);
+        if (page.isPresent()) {
+            return page;
+        }
 
         Place place = findPlace(text);
         LayerMatch layers = findLayers(text);
@@ -142,7 +151,7 @@ public class RuleDialogueEngine {
             String metric = text.contains("面积") ? "area" : text.contains("长度") || text.contains("里程") ? "length" : "count";
             return Optional.of(new DialoguePlan("正在统计当前视野。", List.of(), List.of(new FollowUp("analyze", layer, null, metric))));
         }
-        if (place != null && containsAny(text, "定位", "飞到", "跳转", "前往", "去到", "看看")) {
+        if (place != null && containsAny(text, "定位", "飞到", "跳转", "前往", "去到", "看看", "放大到")) {
             return Optional.of(flyPlan(place, layers));
         }
         if (containsAny(text, "只显示", "只看", "仅显示", "只加载")) {
@@ -227,6 +236,17 @@ public class RuleDialogueEngine {
     }
 
     private Optional<DialoguePlan> stylePlan(String text) {
+        if (text.contains("底图")) {
+            return Optional.empty();
+        }
+        if (themeId(text) == null
+                && containsAny(text, "风格", "主题", "配色")
+                && containsAny(text, "切换", "换成", "改成", "改为")
+                && !text.contains("面板")) {
+            return Optional.of(DialoguePlan.ask("要换成哪种地图风格？", List.of(
+                    "切换深色风格", "切换影像风格", "切换纸图风格", "切换浅色风格"
+            )));
+        }
         String theme = themeId(text);
         if (theme != null && containsAny(text, "风格", "样式", "主题", "底图", "配色", "切换", "换成", "改成", "改为", "调成", "打开", "显示", "使用", "地图")) {
             return Optional.of(new DialoguePlan("已切换为" + themeLabel(theme) + "。", List.of(
@@ -414,6 +434,508 @@ public class RuleDialogueEngine {
 
     private static int longest(LayerWord word) {
         return word.tokens().stream().mapToInt(String::length).max().orElse(0);
+    }
+
+    private Optional<DialoguePlan> pagePlan(String text) {
+        if (containsAny(text, "退出登录", "退出账号")) {
+            return Optional.of(new DialoguePlan("正在退出登录。", List.of(command("sign_out", Map.of())), List.of()));
+        }
+        if (containsAny(text, "我要登录", "去登录", "请登录")) {
+            return Optional.of(new DialoguePlan("如果登录已失效，我会打开登录页。", List.of(command("sign_in", Map.of())), List.of()));
+        }
+        if (containsAny(text, "打开模型", "模型配置", "配置模型", "模型设置")) {
+            return Optional.of(new DialoguePlan("已打开模型配置。", List.of(command("open_models", Map.of())), List.of()));
+        }
+        Optional<DialoguePlan> project = projectPlan(text);
+        if (project.isPresent()) {
+            return project;
+        }
+        if (text.contains("导出")) {
+            return Optional.of(exportPlan(text));
+        }
+        Optional<DialoguePlan> share = sharePlan(text);
+        if (share.isPresent()) {
+            return share;
+        }
+        Optional<DialoguePlan> ingest = ingestPlan(text);
+        if (ingest.isPresent()) {
+            return ingest;
+        }
+        Optional<DialoguePlan> view = viewPlan(text);
+        if (view.isPresent()) {
+            return view;
+        }
+        return Optional.empty();
+    }
+
+    private Optional<DialoguePlan> projectPlan(String text) {
+        if (!text.contains("项目")) {
+            return Optional.empty();
+        }
+        if (containsAny(text, "分享项目", "分享当前项目")) {
+            return Optional.of(new DialoguePlan("正在生成项目分享链接。", List.of(
+                    command("project", Map.of("op", "share"))
+            ), List.of()));
+        }
+        if (text.contains("保存")) {
+            String name = named(text);
+            Map<String, String> args = new LinkedHashMap<>();
+            args.put("op", "save");
+            if (!name.isBlank()) {
+                args.put("name", name);
+            }
+            String reply = name.isBlank() ? "正在保存当前项目。" : "正在把项目保存为「" + name + "」。";
+            return Optional.of(new DialoguePlan(reply, List.of(command("project", args)), List.of()));
+        }
+        if (text.contains("打开") || text.contains("切换到")) {
+            if (containsAny(text, "列表", "菜单") || text.replace("打开", "").replace("项目", "").isBlank()) {
+                return Optional.of(new DialoguePlan("已打开项目列表。", List.of(command("project", Map.of("op", "open"))), List.of()));
+            }
+            String name = text.replace("打开", "").replace("切换到", "").replace("项目", "").trim();
+            if (name.isBlank()) {
+                return Optional.of(DialoguePlan.ask("要打开哪个项目？", List.of("打开项目列表")));
+            }
+            return Optional.of(new DialoguePlan("正在打开项目「" + name + "」。", List.of(
+                    command("project", Map.of("op", "load", "name", name))
+            ), List.of()));
+        }
+        return Optional.empty();
+    }
+
+    private DialoguePlan exportPlan(String text) {
+        if (text.contains("框选") && exportFormat(text) == null) {
+            return new DialoguePlan("请在地图上拖拽框选导出范围。", List.of(
+                    command("open_dock", Map.of("panel", "data")),
+                    command("export_data", Map.of("scope", "bbox", "draw", "true", "run", "false"))
+            ), List.of());
+        }
+        if (containsAny(text, "打开导出", "导出面板")
+                && exportFormat(text) == null
+                && exportScope(text) == null
+                && findLayers(text).layers().isEmpty()
+                && mentionedProvinces(text).isEmpty()) {
+            return new DialoguePlan("已打开导出。", List.of(command("open_dock", Map.of("panel", "data"))), List.of());
+        }
+        String format = exportFormat(text);
+        String scope = exportScope(text);
+        LayerMatch layers = findLayers(text);
+        List<String> provinces = mentionedProvinces(text);
+        Place place = findPlace(text);
+        boolean city = place != null && isCity(place);
+        if (scope == null && (text.contains("市县") || text.contains("按市") || text.contains("按县"))) {
+            scope = "admins";
+        }
+        if (scope == null && city && (text.contains("市") || text.contains("县") || text.contains("区"))) {
+            scope = "admins";
+        }
+        if (scope == null && !provinces.isEmpty() && !city) {
+            scope = "regions";
+        }
+        if (format == null && scope == null && layers.layers().isEmpty() && provinces.isEmpty() && !city) {
+            return DialoguePlan.ask("要按哪种方式和格式导出？", List.of(
+                    "导出当前视野的 GeoJSON",
+                    "导出已选省份的 Shapefile",
+                    "按市导出合肥的道路为 KML"
+            ));
+        }
+        if (format == null) {
+            return DialoguePlan.ask("要用哪种格式导出？", List.of(
+                    "导出为 GeoJSON",
+                    "导出为 Shapefile",
+                    "导出为 KML"
+            ));
+        }
+        if (scope == null) {
+            String label = formatLabel(format);
+            return DialoguePlan.ask("导出哪一块范围？", List.of(
+                    "导出当前视野的 " + label,
+                    "导出已选省份的 " + label,
+                    "按市县导出 " + label
+            ));
+        }
+        Map<String, String> args = new LinkedHashMap<>();
+        args.put("format", format);
+        args.put("scope", scope);
+        args.put("run", text.contains("框选") ? "false" : "true");
+        if (!layers.layers().isEmpty()) {
+            args.put("layers", String.join(",", layers.layers()));
+        }
+        if ("admins".equals(scope)) {
+            args.put("adminLevel", adminLevel(text));
+            String name = city ? place.name() : "";
+            if (name.isBlank()) {
+                return DialoguePlan.ask("要导出哪个市或县？", List.of(
+                        "按市导出合肥的道路为 " + formatLabel(format),
+                        "按县导出合肥的道路为 " + formatLabel(format)
+                ));
+            }
+            args.put("adminNames", stripAdminSuffix(name));
+            if (place.regionCode() != null) {
+                args.put("regions", place.regionCode());
+            }
+        } else if (!provinces.isEmpty()) {
+            args.put("regions", String.join(",", provinces));
+        }
+        if (text.contains("框选")) {
+            args.put("draw", "true");
+            args.put("scope", "bbox");
+        }
+        List<MapAction> actions = new ArrayList<>();
+        actions.add(command("open_dock", Map.of("panel", "data")));
+        if ("admins".equals(scope) && place != null && place.regionCode() != null) {
+            actions.add(command("set_map_regions", Map.of("codes", place.regionCode(), "mode", "add")));
+            actions.add(fly(place));
+        } else if (provinces.size() == 1) {
+            actions.add(command("set_map_regions", Map.of("codes", provinces.get(0), "mode", "replace")));
+            Regions.Region region = Regions.require(provinces.get(0));
+            actions.add(new MapAction("fly_to", null, null, List.of(region.lon(), region.lat()), region.zoom(), region.name(), null, region.code()));
+        } else if (provinces.size() > 1) {
+            actions.add(command("set_map_regions", Map.of("codes", String.join(",", provinces), "mode", "replace")));
+            actions.add(command("fit_regions", Map.of()));
+        }
+        actions.add(new MapAction(
+                "export_data",
+                layers.layers().isEmpty() ? null : layers.layers(),
+                layers.filters().isEmpty() ? null : layers.filters(),
+                null, null, null, null, null,
+                args
+        ));
+        if ("false".equals(args.get("run"))) {
+            return new DialoguePlan("已打开导出。请在地图上拖拽框选范围。", actions, List.of());
+        }
+        String where = switch (scope) {
+            case "bbox" -> "当前视野";
+            case "admins" -> args.getOrDefault("adminNames", "市县");
+            default -> provinces.isEmpty() ? "已选省份" : describeCodes(provinces);
+        };
+        String layerText = layers.layers().isEmpty() ? "当前可见图层" : labels(layers.layers());
+        return new DialoguePlan("正在导出" + where + "的" + layerText + "，格式为 " + formatLabel(format) + "。", actions, List.of());
+    }
+
+    private Optional<DialoguePlan> sharePlan(String text) {
+        boolean tile = containsAny(text, "切片", "矢量服务", "tilejson", "xyz");
+        boolean bare = text.contains("分享") && !text.contains("项目") && !tile;
+        if (bare) {
+            return Optional.of(DialoguePlan.ask("要分享哪一种？", List.of(
+                    "生成道路的矢量切片",
+                    "复制 TileJSON",
+                    "分享当前项目"
+            )));
+        }
+        if (!tile) {
+            return Optional.empty();
+        }
+        boolean copyOnly = text.contains("复制") && !containsAny(text, "生成", "创建", "签发");
+        LayerMatch layers = findLayers(text);
+        Map<String, String> args = new LinkedHashMap<>();
+        args.put("scope", containsAny(text, "视野", "当前范围") ? "bbox" : "regions");
+        args.put("days", text.contains("90") ? "90" : text.contains("30") ? "30" : "7");
+        args.put("run", copyOnly ? "false" : "true");
+        if (text.contains("复制") || copyOnly) {
+            args.put("copy", text.contains("xyz") ? "xyz" : "tilejson");
+        }
+        if (!layers.layers().isEmpty()) {
+            args.put("layers", String.join(",", layers.layers()));
+        }
+        String reply = copyOnly
+                ? "正在复制矢量切片地址。"
+                : "正在生成矢量切片地址，有效期 " + args.get("days") + " 天。";
+        return Optional.of(new DialoguePlan(reply, List.of(
+                command("open_dock", Map.of("panel", "data")),
+                new MapAction("tile_share", layers.layers().isEmpty() ? null : layers.layers(), null, null, null, null, null, null, args)
+        ), List.of()));
+    }
+
+    private Optional<DialoguePlan> ingestPlan(String text) {
+        if (text.contains("预生成")) {
+            return Optional.of(new DialoguePlan("正在预生成全国低缩放瓦片。", List.of(
+                    command("open_dock", Map.of("panel", "data")),
+                    command("ingest_job", Map.of("op", "prebuild"))
+            ), List.of()));
+        }
+        if (containsAny(text, "测试连接", "测试下载源", "测试数据源")) {
+            return Optional.of(new DialoguePlan("正在测试当前下载源。", List.of(
+                    command("open_dock", Map.of("panel", "data")),
+                    command("ingest_job", Map.of("op", "test"))
+            ), List.of()));
+        }
+        if (text.contains("取消") && containsAny(text, "下载", "入库", "任务")) {
+            return Optional.of(new DialoguePlan("正在取消当前入库任务。", List.of(
+                    command("ingest_job", Map.of("op", "cancel"))
+            ), List.of()));
+        }
+        if (text.contains("重试") && containsAny(text, "下载", "入库", "任务")) {
+            return Optional.of(new DialoguePlan("正在按原省份和下载源重试。", List.of(
+                    command("ingest_job", Map.of("op", "retry"))
+            ), List.of()));
+        }
+        if ((containsAny(text, "geofabrik", "法国源", "osm france")) && containsAny(text, "换", "改用", "使用")) {
+            String source = text.contains("geofabrik") ? "geofabrik" : "osm-france";
+            return Optional.of(new DialoguePlan("已切换下载源。", List.of(
+                    command("open_dock", Map.of("panel", "data")),
+                    command("ingest_job", Map.of("op", "source", "source", source))
+            ), List.of()));
+        }
+        if ((text.contains("下载") || (text.contains("入库") && !text.contains("打开"))) && !text.contains("导出")) {
+            List<String> provinces = mentionedProvinces(text);
+            if (provinces.isEmpty()) {
+                return Optional.of(DialoguePlan.ask("要下载哪个省的数据？", List.of("下载安徽省", "下载浙江省")));
+            }
+            Map<String, String> args = new LinkedHashMap<>();
+            args.put("op", "start");
+            args.put("region", provinces.get(0));
+            if (text.contains("geofabrik")) {
+                args.put("source", "geofabrik");
+            } else if (text.contains("france") || text.contains("法国")) {
+                args.put("source", "osm-france");
+            }
+            Regions.Region region = Regions.require(provinces.get(0));
+            return Optional.of(new DialoguePlan("正在把" + region.name() + "加入下载队列。", List.of(
+                    command("open_dock", Map.of("panel", "data")),
+                    command("set_map_regions", Map.of("codes", region.code(), "mode", "add")),
+                    new MapAction("fly_to", null, null, List.of(region.lon(), region.lat()), region.zoom(), region.name(), null, region.code()),
+                    command("ingest_job", args)
+            ), List.of()));
+        }
+        return Optional.empty();
+    }
+
+    private Optional<DialoguePlan> viewPlan(String text) {
+        Place place = findPlace(text);
+        if (place == null && containsAny(text, "放大", "拉近") && !text.contains("导出")) {
+            String delta = containsAny(text, "很多", "两级") ? "2" : "1";
+            return Optional.of(new DialoguePlan("地图已放大。", List.of(command("zoom", Map.of("delta", delta))), List.of()));
+        }
+        if (place == null && containsAny(text, "缩小", "拉远")) {
+            String delta = containsAny(text, "很多", "两级") ? "-2" : "-1";
+            return Optional.of(new DialoguePlan("地图已缩小。", List.of(command("zoom", Map.of("delta", delta))), List.of()));
+        }
+        if (containsAny(text, "回到全国", "看全国", "全国范围", "缩放到全国")) {
+            return Optional.of(new DialoguePlan("已回到全国范围。", List.of(
+                    new MapAction("fly_to", null, null, List.of(Regions.OVERVIEW_LON, Regions.OVERVIEW_LAT), Regions.OVERVIEW_ZOOM, "全国", null, null)
+            ), List.of()));
+        }
+        if (containsAny(text, "适配省份", "看全所选", "缩放到已选", "缩放至省份", "看全这些省")) {
+            return Optional.of(new DialoguePlan("已缩放到已选省份。", List.of(command("fit_regions", Map.of())), List.of()));
+        }
+        if (containsAny(text, "关闭侧栏", "收起面板", "关闭面板")) {
+            return Optional.of(new DialoguePlan("已关闭侧栏。", List.of(command("close_dock", Map.of())), List.of()));
+        }
+        if (containsAny(text, "收起助手", "关闭助手")) {
+            return Optional.of(new DialoguePlan("已收起助手。", List.of(command("close_assistant", Map.of())), List.of()));
+        }
+        LayerMatch layers = findLayers(text);
+        if (layers.layers().isEmpty() && containsAny(text, "图层面板", "打开图层")) {
+            return Optional.of(new DialoguePlan("已打开图层面板。", List.of(command("open_dock", Map.of("panel", "layers"))), List.of()));
+        }
+        if (containsAny(text, "数据面板", "打开数据", "打开入库", "打开导出")) {
+            return Optional.of(new DialoguePlan("已打开数据面板。", List.of(command("open_dock", Map.of("panel", "data"))), List.of()));
+        }
+        if (containsAny(text, "风格面板", "打开风格")) {
+            return Optional.of(new DialoguePlan("已打开风格面板。", List.of(command("open_dock", Map.of("panel", "style"))), List.of()));
+        }
+        if (text.contains("注记") && containsAny(text, "关闭", "隐藏", "关掉")) {
+            return Optional.of(new DialoguePlan("已关闭注记。", List.of(command("set_labels", Map.of("on", "false"))), List.of()));
+        }
+        if (text.contains("注记") && containsAny(text, "打开", "显示")) {
+            return Optional.of(new DialoguePlan("已打开注记。", List.of(command("set_labels", Map.of("on", "true"))), List.of()));
+        }
+        if (text.contains("线宽")) {
+            String width = widthOf(text);
+            if (width == null) {
+                return Optional.of(DialoguePlan.ask("线宽要调到多少？", List.of("线宽调到 1.5", "线宽调粗", "线宽调细")));
+            }
+            return Optional.of(new DialoguePlan("已把线宽调到 " + width + " 倍。", List.of(command("set_width", Map.of("value", width))), List.of()));
+        }
+        if (text.contains("底图")) {
+            String basemap = basemapOf(text);
+            if (basemap == null) {
+                return Optional.of(DialoguePlan.ask("要换成哪种底图？", List.of("换成卫星底图", "换成浅色底图", "换成无底图")));
+            }
+            return Optional.of(new DialoguePlan("已切换底图。", List.of(command("set_basemap", Map.of("id", basemap))), List.of()));
+        }
+        if (text.contains("透明")) {
+            String key = text.contains("建筑") ? "buildingOpacity" : containsAny(text, "用地", "土地") ? "landuseOpacity" : containsAny(text, "水面", "水系", "水体") ? "waterOpacity" : null;
+            if (key == null) {
+                return Optional.of(DialoguePlan.ask("要调整哪一层的透明度？", List.of("水面透明度 0.5", "建筑透明度 0.6", "用地透明度 0.4")));
+            }
+            String value = opacityOf(text);
+            return Optional.of(new DialoguePlan("已调整透明度。", List.of(command("set_opacity", Map.of("key", key, "value", value))), List.of()));
+        }
+        List<String> provinces = mentionedProvinces(text);
+        if (containsAny(text, "清空省份", "取消所有省份", "不选省份")) {
+            return Optional.of(new DialoguePlan("已取消地图上的省份。", List.of(
+                    command("set_map_regions", Map.of("codes", "", "mode", "replace"))
+            ), List.of()));
+        }
+        if (!provinces.isEmpty() && layers.layers().isEmpty() && containsAny(text, "勾选", "同时显示", "地图上显示", "地图显示", "只看")) {
+            String reply = provinces.size() == 1
+                    ? "已在地图上勾选" + Regions.require(provinces.get(0)).name() + "。"
+                    : "已在地图上勾选" + describeCodes(provinces) + "。";
+            List<MapAction> actions = new ArrayList<>();
+            actions.add(command("set_map_regions", Map.of("codes", String.join(",", provinces), "mode", "replace")));
+            if (provinces.size() == 1) {
+                Regions.Region region = Regions.require(provinces.get(0));
+                actions.add(new MapAction("fly_to", null, null, List.of(region.lon(), region.lat()), region.zoom(), region.name(), null, region.code()));
+            } else {
+                actions.add(command("fit_regions", Map.of()));
+            }
+            return Optional.of(new DialoguePlan(reply, actions, List.of()));
+        }
+        if (text.contains("框选") && containsAny(text, "范围", "导出", "视野")) {
+            return Optional.of(new DialoguePlan("请在地图上拖拽框选范围。", List.of(
+                    command("open_dock", Map.of("panel", "data")),
+                    command("export_data", Map.of("scope", "bbox", "draw", "true", "run", "false"))
+            ), List.of()));
+        }
+        return Optional.empty();
+    }
+
+    private static String named(String text) {
+        String rest = text;
+        for (String token : List.of("把项目", "项目", "保存为", "命名为", "叫做", "叫", "保存", "当前", "一下", "帮我")) {
+            rest = rest.replace(token, " ");
+        }
+        return rest.replaceAll("\\s+", "").trim();
+    }
+
+    private static String exportFormat(String text) {
+        if (containsAny(text, "shapefile", "shp")) {
+            return "shp";
+        }
+        if (text.contains("kml")) {
+            return "kml";
+        }
+        if (containsAny(text, "geojson", "json")) {
+            return "geojson";
+        }
+        return null;
+    }
+
+    private static String formatLabel(String format) {
+        return switch (format) {
+            case "shp" -> "Shapefile";
+            case "kml" -> "KML";
+            default -> "GeoJSON";
+        };
+    }
+
+    private static String exportScope(String text) {
+        if (containsAny(text, "当前视野", "这个视野", "屏幕", "视野内", "框选")) {
+            return "bbox";
+        }
+        if (containsAny(text, "已选省份", "这些省", "全省", "整个省", "所选省")) {
+            return "regions";
+        }
+        if (containsAny(text, "市县", "按市", "按县", "县域")) {
+            return "admins";
+        }
+        return null;
+    }
+
+    private static String adminLevel(String text) {
+        if (text.contains("市县")) {
+            return "all";
+        }
+        if (text.contains("县") && !text.contains("市")) {
+            return "county";
+        }
+        if (text.contains("市") && !text.contains("县")) {
+            return "city";
+        }
+        return "all";
+    }
+
+    private static String stripAdminSuffix(String name) {
+        if (name.endsWith("市") || name.endsWith("县") || name.endsWith("区")) {
+            return name.substring(0, name.length() - 1);
+        }
+        return name;
+    }
+
+    private static boolean isCity(Place place) {
+        return Regions.find(place.regionCode())
+                .map(region -> !place.name().equals(region.name()) && !place.name().equals(region.shortName()))
+                .orElse(true);
+    }
+
+    private static List<String> mentionedProvinces(String text) {
+        List<int[]> hits = new ArrayList<>();
+        int index = 0;
+        for (Regions.Region region : Regions.ALL) {
+            String name = region.name().toLowerCase(Locale.ROOT);
+            String shortName = region.shortName().toLowerCase(Locale.ROOT);
+            int at = text.indexOf(name);
+            int shortAt = shortName.equals(name) ? -1 : text.indexOf(shortName);
+            if (at < 0 || (shortAt >= 0 && shortAt < at)) {
+                at = shortAt;
+            }
+            if (at >= 0) {
+                hits.add(new int[]{at, index});
+            }
+            index++;
+        }
+        hits.sort((a, b) -> Integer.compare(a[0], b[0]));
+        Set<String> codes = new LinkedHashSet<>();
+        for (int[] hit : hits) {
+            codes.add(Regions.ALL.get(hit[1]).code());
+        }
+        return List.copyOf(codes);
+    }
+
+    private static String describeCodes(List<String> codes) {
+        return Regions.describe(codes);
+    }
+
+    private static String widthOf(String text) {
+        if (text.contains("调粗") || text.contains("加粗")) {
+            return "1.6";
+        }
+        if (text.contains("调细") || text.contains("变细")) {
+            return "0.7";
+        }
+        java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("(\\d+(?:\\.\\d+)?)").matcher(text);
+        if (matcher.find()) {
+            double value = Double.parseDouble(matcher.group(1));
+            if (value >= 0.6 && value <= 2) {
+                return matcher.group(1);
+            }
+        }
+        return null;
+    }
+
+    private static String opacityOf(String text) {
+        java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("(0\\.\\d+|1(?:\\.0+)?)").matcher(text);
+        if (matcher.find()) {
+            return matcher.group(1);
+        }
+        if (containsAny(text, "更透明", "淡一点", "透明一点")) {
+            return "0.45";
+        }
+        return "0.7";
+    }
+
+    private static String basemapOf(String text) {
+        if (containsAny(text, "无底图", "不要底图", "关掉底图")) {
+            return "none";
+        }
+        if (containsAny(text, "卫星", "影像")) {
+            return "imagery";
+        }
+        if (containsAny(text, "彩色", "航行")) {
+            return "voyager";
+        }
+        if (containsAny(text, "深色", "暗色")) {
+            return "dark";
+        }
+        if (containsAny(text, "浅色", "亮色")) {
+            return "light";
+        }
+        return null;
+    }
+
+    private static MapAction command(String type, Map<String, String> args) {
+        return new MapAction(type, null, null, null, null, null, null, null, args.isEmpty() ? null : args);
     }
 
     private record Place(String name, String regionCode, double lon, double lat, double zoom) {

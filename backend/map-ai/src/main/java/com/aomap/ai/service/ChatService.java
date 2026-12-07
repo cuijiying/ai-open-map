@@ -3,6 +3,7 @@ package com.aomap.ai.service;
 import com.aomap.ai.dialogue.DialoguePlan;
 import com.aomap.ai.dialogue.FollowUp;
 import com.aomap.ai.dialogue.MapAction;
+import com.aomap.ai.dialogue.ModelReplyParser;
 import com.aomap.ai.dialogue.RuleDialogueEngine;
 import com.aomap.ai.domain.ModelRecord;
 import com.aomap.common.dto.GeoDtos.AnalysisResult;
@@ -11,7 +12,6 @@ import com.aomap.common.dto.GeoDtos.SearchHit;
 import com.aomap.common.dto.GeoDtos.StatItem;
 import com.aomap.common.geo.Layers;
 import com.aomap.common.geo.Regions;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Service;
 
@@ -23,27 +23,31 @@ import java.util.Locale;
 public class ChatService {
 
     private static final String SYSTEM = """
-            你是 WebGIS 地图助手，只能输出一个 JSON 对象，不要 markdown，不要其它文字。
+            你是中文 WebGIS 地图助手。优先调用工具完成用户要求，不要编造要素数量、坐标或分享地址。
             可用图层：highway 道路，railway 铁路，waterway 水系线，water 水体，building 建筑，landuse 土地利用，boundary 行政区划，poi 兴趣点，place 地名。
-            输出格式：{"reply":"中文说明","actions":[],"followUps":[]}
-            用户没有要求操作地图时，actions 和 followUps 必须是空数组，只在 reply 里回答。
-            不要主动查找、统计、定位或切换图层。
-            action.type 只能是 show_layers、hide_layers、only_layers、fly_to、clear_markers、set_style、paint_layer。
-            fly_to 需要 center:[经度,纬度] 和 zoom。
-            set_style 用 label 指定风格：light、dark、voyager、paper、imagery、plain。
-            paint_layer 用 layers 指定图层，label 指定 #RRGGBB。
-            followUps.kind 只能是 stats、layers、search、analyze。analyze 需要 layer 和 metric（count、length、area）。
-            只有用户明确要求统计、查找或分析时才填写对应的 followUps。
+            operate_page 用来操作页面：显示或隐藏图层、定位、缩放、勾选省份、切换风格、导出、生成矢量切片、入库、打开面板、保存或打开项目。
+            导出 format 只能是 geojson、shp、kml；scope 只能是 bbox（当前视野）、regions（已选省份）、admins（市或县）。市县要把 adminNames 设成地名，run=true 才会开始下载。
+            矢量切片用 tile_share，days 只能是 7、30 或 90。复制地址时 copy=tilejson 或 xyz。
+            入库 ingest_job 的 op 为 start、cancel、retry、test、prebuild、source。
+            query_data 只在用户明确要统计、查找或分析时调用。kind 为 layers、stats、search、analyze。
+            信息不够时调用 ask_user，只问一个短问题，choices 写成用户可以原样再说的中文短句。
+            如果接口不支持工具，就只输出一个 JSON：{"reply":"","actions":[],"followUps":[],"choices":[]}。
+            用户只是在提问、没有要求操作时，不要主动改地图。
             """;
+
+    private static final String NO_MODEL = RuleDialogueEngine.HELP
+            + "\n\n当前没有启用模型，也没有配置 LLM_BASE_URL 和 LLM_MODEL。上面的指令仍然可以直接说，语音可以使用浏览器麦克风。";
 
     private final RuleDialogueEngine rules = new RuleDialogueEngine();
     private final ModelConfigService models;
+    private final LlmSettings llmSettings;
     private final LlmClient llmClient;
     private final GeoApi geoApi;
     private final ObjectMapper objectMapper;
 
-    public ChatService(ModelConfigService models, LlmClient llmClient, GeoApi geoApi, ObjectMapper objectMapper) {
+    public ChatService(ModelConfigService models, LlmSettings llmSettings, LlmClient llmClient, GeoApi geoApi, ObjectMapper objectMapper) {
         this.models = models;
+        this.llmSettings = llmSettings;
         this.llmClient = llmClient;
         this.geoApi = geoApi;
         this.objectMapper = objectMapper;
@@ -58,13 +62,27 @@ public class ChatService {
         if (ruled.isPresent()) {
             return finish(ruled.get(), "rule", request);
         }
-        ModelRecord model = models.enabled();
+        ModelRecord model = resolveModel();
         if (model == null) {
-            return new ChatResponse(RuleDialogueEngine.HELP, "rule", List.of(), List.of());
+            return new ChatResponse(NO_MODEL, "rule", List.of(), List.of(), List.of());
         }
-        String content = llmClient.complete(model.getBaseUrl(), model.getApiKey(), model.getModel(),
-                model.getTemperature() == null ? 0.2 : model.getTemperature(), model.getProtocol(), prompt(request, text));
-        return finish(parseModel(content), "model", request);
+        LlmClient.Completion completion = llmClient.completeWithTools(
+                model.getBaseUrl(),
+                model.getApiKey(),
+                model.getModel(),
+                model.getTemperature() == null ? 0.2 : model.getTemperature(),
+                model.getProtocol(),
+                prompt(request, text)
+        );
+        return finish(ModelReplyParser.parse(objectMapper, completion.content(), completion.toolCalls()), "model", request);
+    }
+
+    private ModelRecord resolveModel() {
+        ModelRecord enabled = models.enabled();
+        if (enabled != null) {
+            return enabled;
+        }
+        return llmSettings.envModel().orElse(null);
     }
 
     private ChatResponse finish(DialoguePlan plan, String source, ChatRequest request) {
@@ -74,7 +92,12 @@ public class ChatService {
         for (FollowUp followUp : plan.followUps() == null ? List.<FollowUp>of() : plan.followUps()) {
             apply(followUp, request, actions, tables, reply);
         }
-        return new ChatResponse(reply.toString().trim(), source, actions, tables);
+        List<String> choices = plan.choices() == null ? List.of() : plan.choices();
+        String text = reply.toString().trim();
+        if (text.isBlank()) {
+            text = choices.isEmpty() ? "好的。" : "需要再确认一下。";
+        }
+        return new ChatResponse(text, source, actions, tables, choices);
     }
 
     private void apply(FollowUp followUp, ChatRequest request, List<MapAction> actions, List<DataTable> tables, StringBuilder reply) {
@@ -140,58 +163,13 @@ public class ChatService {
         }
     }
 
-    private DialoguePlan parseModel(String content) {
-        String json = content.trim();
-        if (json.startsWith("```")) {
-            json = json.replaceFirst("^```(?:json)?", "").replaceFirst("```$", "").trim();
-        }
-        try {
-            JsonNode root = objectMapper.readTree(json);
-            String reply = root.path("reply").asText(content);
-            List<MapAction> actions = new ArrayList<>();
-            for (JsonNode node : root.path("actions")) {
-                actions.add(readAction(node));
-            }
-            List<FollowUp> followUps = new ArrayList<>();
-            for (JsonNode node : root.path("followUps")) {
-                String kind = node.path("kind").asText("");
-                if (!kind.isBlank()) {
-                    followUps.add(new FollowUp(kind, text(node, "layer"), text(node, "keyword"), text(node, "metric")));
-                }
-            }
-            return new DialoguePlan(reply, actions, followUps);
-        } catch (Exception ex) {
-            return new DialoguePlan(content, List.of(), List.of());
-        }
-    }
-
-    private MapAction readAction(JsonNode node) {
-        String type = node.path("type").asText("");
-        List<String> layers = new ArrayList<>();
-        node.path("layers").forEach(item -> {
-            if (Layers.known(item.asText())) {
-                layers.add(item.asText());
-            }
-        });
-        List<Double> center = null;
-        if (node.path("center").size() == 2) {
-            center = List.of(node.path("center").get(0).asDouble(), node.path("center").get(1).asDouble());
-        }
-        Double zoom = node.has("zoom") ? node.path("zoom").asDouble() : null;
-        String regionCode = text(node, "regionCode");
-        if (regionCode != null && Regions.find(regionCode).isEmpty()) {
-            regionCode = null;
-        }
-        return new MapAction(type, layers.isEmpty() ? null : layers, null, center, zoom, text(node, "label"), null, regionCode);
-    }
-
     private static String blankToNull(String value) {
         return value == null || value.isBlank() ? null : value;
     }
 
     private List<LlmClient.Message> prompt(ChatRequest request, String text) {
         List<LlmClient.Message> messages = new ArrayList<>();
-        messages.add(new LlmClient.Message("system", SYSTEM + "\n当前视野：" + bboxText(request)));
+        messages.add(new LlmClient.Message("system", SYSTEM + "\n" + contextText(request)));
         List<ChatRequest.Message> history = request.messages() == null ? List.of() : request.messages();
         int from = Math.max(0, history.size() - 8);
         for (int i = from; i < history.size(); i++) {
@@ -268,8 +246,27 @@ public class ChatService {
         return String.format(Locale.ROOT, "[%.4f, %.4f, %.4f, %.4f]", box[0], box[1], box[2], box[3]);
     }
 
-    private static String text(JsonNode node, String field) {
-        return node.has(field) && !node.path(field).isNull() ? node.path(field).asText() : null;
+    private static String contextText(ChatRequest request) {
+        StringBuilder text = new StringBuilder();
+        text.append("当前视野：").append(bboxText(request));
+        if (request != null && request.map() != null) {
+            if (request.map().regionCodes() != null && !request.map().regionCodes().isEmpty()) {
+                text.append("\n已选省份：").append(String.join(",", request.map().regionCodes()));
+            }
+            if (request.map().visibleLayers() != null && !request.map().visibleLayers().isEmpty()) {
+                text.append("\n可见图层：").append(String.join(",", request.map().visibleLayers()));
+            }
+            if (request.map().zoom() != null) {
+                text.append("\n缩放：").append(request.map().zoom());
+            }
+            if (request.map().themeId() != null && !request.map().themeId().isBlank()) {
+                text.append("\n风格：").append(request.map().themeId());
+            }
+            if (request.map().dock() != null && !request.map().dock().isBlank()) {
+                text.append("\n侧栏：").append(request.map().dock());
+            }
+        }
+        return text.toString();
     }
 
     static String formatLength(double meters) {
@@ -296,12 +293,17 @@ public class ChatService {
                 List<Double> bbox,
                 List<String> visibleLayers,
                 String regionCode,
-                List<String> regionCodes
+                List<String> regionCodes,
+                String themeId,
+                String dock
         ) {
         }
     }
 
-    public record ChatResponse(String reply, String source, List<MapAction> actions, List<DataTable> tables) {
+    public record ChatResponse(String reply, String source, List<MapAction> actions, List<DataTable> tables, List<String> choices) {
+        public ChatResponse(String reply, String source, List<MapAction> actions, List<DataTable> tables) {
+            this(reply, source, actions, tables, List.of());
+        }
     }
 
     public record DataTable(String title, List<String> columns, List<List<Object>> rows) {
