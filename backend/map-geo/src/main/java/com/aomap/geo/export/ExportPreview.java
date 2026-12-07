@@ -11,8 +11,13 @@ public record ExportPreview(
         long total,
         boolean exceedsLimit,
         List<LayerPreview> layers,
-        List<String> formats
+        List<String> formats,
+        List<AdminBrief> admins,
+        String scopeLabel
 ) {
     public record LayerPreview(String layer, String label, long count, boolean empty) {
+    }
+
+    public record AdminBrief(String id, String name, String level, String levelLabel, String region) {
     }
 }

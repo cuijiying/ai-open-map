@@ -13,6 +13,7 @@ import ProjectMenu, { ProjectState } from '../components/ProjectMenu'
 import StylePanel from '../components/StylePanel'
 import { DEFAULT_VISIBLE, LAYERS } from '../layers'
 import { emptyOverrides, isThemeId, loadMapStyle, loadThemeOverrides, paintLayers, resetStoredStyles, resolveStyle, saveMapStyle, swatchOf, ThemeId } from '../mapStyle'
+import { useExportSession } from '../exportSession'
 import { useMapSession } from '../store/mapSession'
 import { ChatMessage, ChatResponse, JobView, LayerCount, LogView, MapAction, MarkerPoint, PrebuildStatus, RegionOption, SourceOption, SourceProbe } from '../types'
 
@@ -171,6 +172,12 @@ export default function Workbench() {
     refreshLayers(mapRegions).catch((error: Error) => message.error(error.message))
   }, [refreshLayers, mapRegions, tileRevision])
 
+  const setExportActive = useExportSession((state) => state.setActive)
+  useEffect(() => {
+    setExportActive(dockOpen && dock === 'data')
+    return () => setExportActive(false)
+  }, [dock, dockOpen, setExportActive])
+
   useEffect(() => {
     if (activeCount === 0 && job?.status !== 'QUEUED' && job?.status !== 'RUNNING') {
       return
@@ -226,6 +233,18 @@ export default function Workbench() {
     if (added && region.featureCount <= 0) {
       message.info(`${region.name}尚未入库，地图上还没有该省的矢量数据`)
     }
+  }
+
+  function toggleMapRegion(code: string) {
+    const current = useMapSession.getState().mapRegions
+    if (!regions.some((item) => item.code === code)) {
+      return
+    }
+    if (current.includes(code)) {
+      setMapRegions(current.filter((item) => item !== code))
+      return
+    }
+    includeRegion(code)
   }
 
   function changeMapRegions(next: string[]) {
@@ -501,7 +520,8 @@ export default function Workbench() {
           center={center}
           zoom={zoom}
           style={mapStyle}
-          onBounds={(bbox) => setBbox(bbox)}
+          onBounds={(next) => setBbox(next)}
+          onToggleRegion={toggleMapRegion}
         />
       </div>
       <header className="command">
@@ -580,7 +600,12 @@ export default function Workbench() {
               onCancel={cancelJob}
               onRetry={retryJob}
             />
-            <ExportPanel regions={mapRegions} bbox={bbox} visible={visible} />
+            <ExportPanel
+              regions={mapRegions}
+              regionNames={Object.fromEntries(regions.map((item) => [item.code, item.name]))}
+              bbox={bbox}
+              visible={visible}
+            />
             <TileSharePanel regions={mapRegions} bbox={bbox} visible={visible} />
             </>
           ) : null}

@@ -5,6 +5,9 @@ public final class ExportLimits {
     /** 单次导出的要素上限。超过后要求缩小视野或减少图层，避免一次扫完整省。 */
     public static final int MAX_FEATURES = 50_000;
 
+    /** 地图上只画这么多条，用来看清将要导出的内容。下载上限仍是 {@link #MAX_FEATURES}。 */
+    public static final int SAMPLE_FEATURES = 200;
+
     public static final String CRS = "EPSG:4326";
 
     /**

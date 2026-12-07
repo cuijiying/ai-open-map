@@ -15,14 +15,54 @@ export interface LayerCount {
 
 export interface ExportPreview {
   regions: string[]
-  scope: 'regions' | 'bbox' | string
-  bbox?: number[]
+  scope: 'regions' | 'bbox' | 'admins' | string
+  bbox?: number[] | null
   crs: string
   limit: number
   total: number
   exceedsLimit: boolean
   layers: { layer: string; label: string; count: number; empty: boolean }[]
   formats: string[]
+  admins?: { id: string; name: string; level: string; levelLabel: string; region: string }[]
+  scopeLabel?: string
+}
+
+export interface ExportSample {
+  limit: number
+  returned: number
+  truncated: boolean
+  total: number
+  geojson: GeoJSON.FeatureCollection
+}
+
+export interface AdminLevelInfo {
+  code: string
+  label: string
+  adminLevels: string[]
+  count: number
+  available: boolean
+  note: string
+}
+
+export interface AdminUnit {
+  id: string
+  region: string
+  regionName: string
+  osmId: number
+  osmType: string
+  level: string
+  levelLabel: string
+  adminLevel: string
+  name: string
+  parentId?: string | null
+  bbox?: number[] | null
+  geometry?: GeoJSON.Geometry | null
+}
+
+export interface AdminCatalog {
+  regions: string[]
+  levels: AdminLevelInfo[]
+  units: AdminUnit[]
 }
 
 export interface JobView {

@@ -5,8 +5,12 @@ import com.aomap.common.geo.Regions;
 import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import com.fasterxml.jackson.databind.JsonNode;
+
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.List;
 import java.util.Map;
 
 public final class GeoJsonWriter {
@@ -17,6 +21,20 @@ public final class GeoJsonWriter {
     }
 
     public static void write(ExportQuery query, FeatureExportSource source, int maxFeatures, OutputStream out) throws IOException {
+        writeDocument(out, generator -> source.forEach(query, maxFeatures, feature -> writeFeature(generator, feature)));
+    }
+
+    public static JsonNode collection(List<ExportFeature> features) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        writeDocument(out, generator -> {
+            for (ExportFeature feature : features) {
+                writeFeature(generator, feature);
+            }
+        });
+        return MAPPER.readTree(out.toByteArray());
+    }
+
+    private static void writeDocument(OutputStream out, FeatureBody body) throws IOException {
         JsonGenerator generator = MAPPER.createGenerator(out);
         generator.disable(JsonGenerator.Feature.AUTO_CLOSE_TARGET);
         generator.writeStartObject();
@@ -29,11 +47,16 @@ public final class GeoJsonWriter {
         generator.writeEndObject();
         generator.writeEndObject();
         generator.writeArrayFieldStart("features");
-        source.forEach(query, maxFeatures, feature -> writeFeature(generator, feature));
+        body.write(generator);
         generator.writeEndArray();
         generator.writeEndObject();
         generator.flush();
         generator.close();
+    }
+
+    @FunctionalInterface
+    private interface FeatureBody {
+        void write(JsonGenerator generator) throws IOException;
     }
 
     private static void writeFeature(JsonGenerator generator, ExportFeature feature) throws IOException {

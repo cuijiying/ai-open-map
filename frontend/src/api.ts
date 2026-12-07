@@ -94,7 +94,8 @@ export interface ExportRequestBody {
   regions: string
   layers: string[]
   format: 'geojson' | 'shp' | 'kml'
-  scope: 'regions' | 'bbox'
+  scope: 'regions' | 'bbox' | 'admins'
+  admins?: string[]
   minLon?: number
   minLat?: number
   maxLon?: number

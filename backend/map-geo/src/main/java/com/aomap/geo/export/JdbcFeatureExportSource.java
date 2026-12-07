@@ -51,6 +51,30 @@ public class JdbcFeatureExportSource implements FeatureExportSource {
     }
 
     @Override
+    public List<ExportFeature> sample(ExportQuery query, int limit) {
+        List<Object> params = new ArrayList<>();
+        String sql = ExportSql.sample(query, limit, params);
+        List<ExportFeature> features = new ArrayList<>();
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement(sql)) {
+            bind(statement, params);
+            statement.setQueryTimeout(60);
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    Geometry geometry = Geometry.Parser.parse(rows.getString(8));
+                    if (geometry == null) {
+                        continue;
+                    }
+                    features.add(feature(rows, geometry));
+                }
+            }
+        } catch (SQLException ex) {
+            throw new UncategorizedSQLException("预览导出要素", sql, ex);
+        }
+        return features;
+    }
+
+    @Override
     public void forEach(ExportQuery query, int maxFeatures, ExportConsumer consumer) throws IOException {
         List<Object> params = new ArrayList<>();
         String sql = ExportSql.stream(query, maxFeatures, params);
@@ -69,16 +93,7 @@ public class JdbcFeatureExportSource implements FeatureExportSource {
                             skipped++;
                             continue;
                         }
-                        consumer.accept(new ExportFeature(
-                                rows.getLong(1),
-                                rows.getString(2),
-                                rows.getString(3),
-                                rows.getString(4),
-                                rows.getString(5),
-                                rows.getString(6),
-                                props(rows.getString(7)),
-                                geometry
-                        ));
+                        consumer.accept(feature(rows, geometry));
                     }
                 }
             }
@@ -94,7 +109,9 @@ public class JdbcFeatureExportSource implements FeatureExportSource {
     private static void bind(PreparedStatement statement, List<Object> params) throws SQLException {
         for (int i = 0; i < params.size(); i++) {
             Object value = params.get(i);
-            if (value instanceof Integer number) {
+            if (value instanceof Long number) {
+                statement.setLong(i + 1, number);
+            } else if (value instanceof Integer number) {
                 statement.setInt(i + 1, number);
             } else if (value instanceof Double number) {
                 statement.setDouble(i + 1, number);
@@ -102,6 +119,19 @@ public class JdbcFeatureExportSource implements FeatureExportSource {
                 statement.setString(i + 1, String.valueOf(value));
             }
         }
+    }
+
+    private static ExportFeature feature(ResultSet rows, Geometry geometry) throws SQLException {
+        return new ExportFeature(
+                rows.getLong(1),
+                rows.getString(2),
+                rows.getString(3),
+                rows.getString(4),
+                rows.getString(5),
+                rows.getString(6),
+                props(rows.getString(7)),
+                geometry
+        );
     }
 
     static Map<String, String> props(String json) {

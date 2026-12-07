@@ -1,6 +1,7 @@
 package com.aomap.geo.export;
 
 import com.aomap.common.geo.Layers;
+import com.aomap.geo.admin.AdminId;
 
 import java.util.List;
 
@@ -17,13 +18,29 @@ public final class ExportSql {
     }
 
     public static String stream(ExportQuery query, int maxFeatures, List<Object> params) {
+        return select(query, maxFeatures, params, "ST_AsGeoJSON(ST_Force2D(geom), 6)");
+    }
+
+    /**
+     * 预览几何做轻度简化。点保持原样，线和面才简化，避免 ST_SimplifyPreserveTopology 拒绝点。
+     */
+    public static String sample(ExportQuery query, int limit, List<Object> params) {
+        String geometry = """
+                CASE WHEN ST_Dimension(geom) = 0 THEN ST_AsGeoJSON(ST_Force2D(geom), 5)
+                     ELSE ST_AsGeoJSON(ST_SimplifyPreserveTopology(ST_MakeValid(ST_Force2D(geom)), 0.0005), 5)
+                END""";
+        return select(query, limit, params, geometry);
+    }
+
+    private static String select(ExportQuery query, int limit, List<Object> params, String geometry) {
         String sql = """
                 SELECT osm_id, osm_type, layer, COALESCE(sub_type, ''), COALESCE(name, ''),
-                       region_code, COALESCE(props::text, '{}'), ST_AsGeoJSON(ST_Force2D(geom), 6)
-                  FROM osm_feature"""
+                       region_code, COALESCE(props::text, '{}'), """
+                + geometry
+                + " FROM osm_feature"
                 + where(query, params)
                 + " ORDER BY " + layerOrder() + ", id LIMIT ?";
-        params.add(maxFeatures);
+        params.add(limit);
         return sql;
     }
 
@@ -42,6 +59,28 @@ public final class ExportSql {
             params.add(query.minLat());
             params.add(query.maxLon());
             params.add(query.maxLat());
+        }
+        if (query.useAdmins()) {
+            // 与视野一样只做相交，不把要素裁到区划边上。
+            sql.append(" AND EXISTS (SELECT 1 FROM osm_feature admin");
+            sql.append(" WHERE admin.layer = 'boundary'");
+            sql.append(" AND admin.region_code = osm_feature.region_code");
+            sql.append(" AND admin.region_code IN (");
+            appendPlaceholders(sql, query.regions().size());
+            params.addAll(query.regions());
+            sql.append(") AND ST_Dimension(admin.geom) = 2");
+            sql.append(" AND osm_feature.geom && admin.geom");
+            sql.append(" AND ST_Intersects(osm_feature.geom, admin.geom) AND (");
+            for (int i = 0; i < query.admins().size(); i++) {
+                if (i > 0) {
+                    sql.append(" OR ");
+                }
+                sql.append("(admin.osm_type = ? AND admin.osm_id = ?)");
+                AdminId id = query.admins().get(i);
+                params.add(id.osmType());
+                params.add(id.osmId());
+            }
+            sql.append("))");
         }
         return sql.toString();
     }
