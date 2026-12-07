@@ -4,6 +4,10 @@ server:
 spring:
   application:
     name: map-ai
+  servlet:
+    multipart:
+      max-file-size: 8MB
+      max-request-size: 8MB
   config:
     import: classpath:datasource-druid.yml
   datasource:
@@ -33,6 +37,20 @@ management:
 app:
   geo:
     base-url: ${GEO_BASE_URL:http://127.0.0.1:8082}
+  llm:
+    base-url: ${LLM_BASE_URL:}
+    api-key: ${LLM_API_KEY:}
+    model: ${LLM_MODEL:}
+    protocol: ${LLM_PROTOCOL:chat}
+    temperature: ${LLM_TEMPERATURE:0.2}
+  speech:
+    stt-url: ${SPEECH_STT_URL:}
+    stt-key: ${SPEECH_STT_KEY:}
+    stt-model: ${SPEECH_STT_MODEL:whisper-1}
+    tts-url: ${SPEECH_TTS_URL:}
+    tts-key: ${SPEECH_TTS_KEY:}
+    tts-model: ${SPEECH_TTS_MODEL:}
+    tts-voice: ${SPEECH_TTS_VOICE:alloy}
 
 logging:
   charset:

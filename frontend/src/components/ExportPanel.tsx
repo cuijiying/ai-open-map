@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Button } from 'antd'
-import { api, downloadExport } from '../api'
-import { useExportSession } from '../exportSession'
+import { matchAdminUnits } from '../adminMatch'
+import { api, downloadExport, loadSession } from '../api'
+import { useAssistantFeed } from '../assistantFeed'
+import { ExportIntent, useExportSession } from '../exportSession'
 import { LAYERS } from '../layers'
 import { useMapSession } from '../store/mapSession'
 import { AdminCatalog, AdminUnit, ExportPreview, ExportSample } from '../types'
@@ -12,6 +14,8 @@ interface Props {
   bbox: [number, number, number, number]
   visible: Record<string, boolean>
 }
+
+const handledExportIds = new Set<number>()
 
 type Format = 'geojson' | 'shp' | 'kml'
 
@@ -41,6 +45,7 @@ export default function ExportPanel({ regions, regionNames, bbox, visible }: Pro
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState('')
   const [downloaded, setDownloaded] = useState('')
+  const intent = useExportSession((state) => state.intent)
   const scope = useExportSession((state) => state.scope)
   const setScope = useExportSession((state) => state.setScope)
   const adminIds = useExportSession((state) => state.adminIds)
@@ -103,6 +108,105 @@ export default function ExportPanel({ regions, regionNames, bbox, visible }: Pro
       useExportSession.getState().setAdminLevel('city')
     }
   }, [catalog, setAdminIds])
+
+  useEffect(() => {
+    if (!intent || handledExportIds.has(intent.id)) {
+      return
+    }
+    const wanted = intent.regionCodes?.length ? intent.regionCodes : regions
+    const needsCatalog = intent.scope === 'admins' || (intent.adminNames?.length ?? 0) > 0
+    if (needsCatalog) {
+      if (catalogError && !catalog) {
+        handledExportIds.add(intent.id)
+        useAssistantFeed.getState().push(catalogError)
+        return
+      }
+      const have = [...(catalog?.regions ?? [])].sort().join(',')
+      const need = [...wanted].sort().join(',')
+      if (!catalog || (wanted.length > 0 && have !== need)) {
+        return
+      }
+    }
+    handledExportIds.add(intent.id)
+    void runExportIntent(intent, wanted)
+  }, [catalog, catalogError, intent, regions])
+
+  async function runExportIntent(nextIntent: ExportIntent, regionList: string[]) {
+    const nextFormat = nextIntent.format ?? format
+    const nextScope = nextIntent.scope ?? scope
+    const nextLayers = nextIntent.layers?.length ? nextIntent.layers : layers
+    if (nextIntent.format) {
+      setFormat(nextIntent.format)
+    }
+    if (nextIntent.scope) {
+      setScope(nextIntent.scope)
+    }
+    if (nextIntent.layers?.length) {
+      setLayers(nextIntent.layers)
+    }
+    if (nextIntent.adminLevel) {
+      useExportSession.getState().setAdminLevel(nextIntent.adminLevel)
+    }
+    if (nextIntent.draw) {
+      useExportSession.getState().setScope('bbox')
+      useExportSession.getState().setDraw(true)
+    }
+    let nextAdmins = adminIds
+    if (nextIntent.adminNames?.length) {
+      const matched = matchAdminUnits(catalog?.units ?? [], nextIntent.adminNames, nextIntent.adminLevel)
+      if (matched.ids.length === 0) {
+        useAssistantFeed.getState().push(`没有在已选省份里找到「${matched.missing.join('、') || nextIntent.adminNames.join('、')}」。请确认该省已经入库。`)
+        return
+      }
+      if (matched.missing.length > 0) {
+        useAssistantFeed.getState().push(`这些名称没有对上：${matched.missing.join('、')}。`)
+      }
+      nextAdmins = matched.ids
+      setAdminIds(matched.ids)
+      const unit = catalog?.units.find((item) => item.id === matched.ids[0])
+      if (unit?.bbox && unit.bbox.length >= 4) {
+        useMapSession.getState().fitBounds([[unit.bbox[0], unit.bbox[1]], [unit.bbox[2], unit.bbox[3]]])
+      }
+    }
+    if (!nextIntent.run) {
+      useAssistantFeed.getState().push(nextIntent.draw ? '请在地图上按住拖拽，框选导出范围。' : '已更新导出设置，还没有开始下载。')
+      return
+    }
+    if (!loadSession()) {
+      useAssistantFeed.getState().push('导出需要登录。正在打开登录页。')
+      window.location.assign('/login')
+      return
+    }
+    if (regionList.length === 0 || nextLayers.length === 0) {
+      useAssistantFeed.getState().push('导出还缺省份或图层。')
+      return
+    }
+    if (nextScope === 'admins' && nextAdmins.length === 0) {
+      useAssistantFeed.getState().push('请先选定市或县。')
+      return
+    }
+    setExporting(true)
+    setExportError('')
+    try {
+      const box = useExportSession.getState().box ?? bbox
+      const filename = await downloadExport({
+        regions: regionList.join(','),
+        layers: nextLayers,
+        format: nextFormat,
+        scope: nextScope,
+        ...(nextScope === 'bbox' ? { minLon: box[0], minLat: box[1], maxLon: box[2], maxLat: box[3] } : {}),
+        ...(nextScope === 'admins' ? { admins: nextAdmins } : {})
+      })
+      setDownloaded(filename)
+      useAssistantFeed.getState().push(`导出已开始，文件 ${filename} 已下载。`)
+    } catch (error) {
+      const text = error instanceof Error ? error.message : '导出失败'
+      setExportError(text)
+      useAssistantFeed.getState().push(`导出没有完成：${text}`)
+    } finally {
+      setExporting(false)
+    }
+  }
 
   useEffect(() => {
     if (regions.length === 0 || layers.length === 0 || (scope === 'admins' && adminIds.length === 0)) {

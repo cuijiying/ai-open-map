@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Button, Form, Input, InputNumber, List, Modal, Space, message } from 'antd'
 import { api, loadSession } from '../api'
+import { useAssistantFeed } from '../assistantFeed'
+import { useProjectCommands } from '../projectCommands'
 import { StyleOverrides } from '../mapStyle'
 import { MarkerPoint } from '../types'
 
@@ -27,6 +29,8 @@ interface ShareLink {
   passwordRequired: boolean
 }
 
+const handledProjectIds = new Set<number>()
+
 export default function ProjectMenu({ snapshot, onLoad }: {
   snapshot: () => ProjectState
   onLoad: (name: string, state: ProjectState) => void
@@ -38,6 +42,30 @@ export default function ProjectMenu({ snapshot, onLoad }: {
   const [shareOpen, setShareOpen] = useState(false)
   const role = loadSession()?.role
   const canWrite = role === 'OWNER' || role === 'EDITOR'
+  const command = useProjectCommands((state) => state.command)
+
+  useEffect(() => {
+    if (!command || handledProjectIds.has(command.id)) {
+      return
+    }
+    handledProjectIds.add(command.id)
+    if (command.op === 'open') {
+      setOpen(true)
+      useAssistantFeed.getState().push('已打开项目列表。')
+      return
+    }
+    if (command.op === 'save') {
+      void saveNamed(command.name)
+      return
+    }
+    if (command.op === 'load') {
+      void loadNamed(command.name || '')
+      return
+    }
+    if (command.op === 'share') {
+      void shareNow()
+    }
+  }, [command])
 
   useEffect(() => {
     if (!open) {
@@ -46,17 +74,89 @@ export default function ProjectMenu({ snapshot, onLoad }: {
     api<ProjectView[]>('/api/v1/projects').then(setProjects).catch((error: Error) => message.error(error.message))
   }, [open])
 
-  async function save() {
+  async function saveNamed(nextName?: string) {
+    if (!loadSession()) {
+      useAssistantFeed.getState().push('保存项目需要登录。正在打开登录页。')
+      window.location.assign('/login')
+      return
+    }
+    if (!canWrite) {
+      useAssistantFeed.getState().push('当前账号不能保存项目。')
+      return
+    }
+    const projectName = (nextName || name).trim() || '未命名项目'
+    setName(projectName)
     const state = snapshot()
     try {
       const saved = currentId == null
-        ? await api<ProjectView>('/api/v1/projects', { method: 'POST', body: JSON.stringify({ name, state }) })
-        : await api<ProjectView>(`/api/v1/projects/${currentId}`, { method: 'PUT', body: JSON.stringify({ name, state }) })
+        ? await api<ProjectView>('/api/v1/projects', { method: 'POST', body: JSON.stringify({ name: projectName, state }) })
+        : await api<ProjectView>(`/api/v1/projects/${currentId}`, { method: 'PUT', body: JSON.stringify({ name: projectName, state }) })
       setCurrentId(saved.id)
       message.success('项目已保存')
+      useAssistantFeed.getState().push(`项目「${projectName}」已保存。`)
       setProjects(await api<ProjectView[]>('/api/v1/projects'))
     } catch (error) {
-      message.error(error instanceof Error ? error.message : '保存失败')
+      const text = error instanceof Error ? error.message : '保存失败'
+      message.error(text)
+      useAssistantFeed.getState().push(`项目没有保存：${text}`)
+    }
+  }
+
+  async function save() {
+    await saveNamed()
+  }
+
+  async function loadNamed(projectName: string) {
+    const query = projectName.trim()
+    if (!query) {
+      setOpen(true)
+      useAssistantFeed.getState().push('要打开哪个项目？')
+      return
+    }
+    try {
+      const list = await api<ProjectView[]>('/api/v1/projects')
+      setProjects(list)
+      const found = list.find((item) => item.name === query) ?? list.find((item) => item.name.includes(query))
+      if (!found) {
+        setOpen(true)
+        useAssistantFeed.getState().push(`没有找到项目「${query}」。`)
+        return
+      }
+      apply(found)
+      useAssistantFeed.getState().push(`已打开项目「${found.name}」。`)
+    } catch (error) {
+      useAssistantFeed.getState().push(error instanceof Error ? error.message : '打开项目失败')
+    }
+  }
+
+  async function shareNow() {
+    if (!loadSession()) {
+      useAssistantFeed.getState().push('分享项目需要登录。正在打开登录页。')
+      window.location.assign('/login')
+      return
+    }
+    if (!canWrite) {
+      useAssistantFeed.getState().push('当前账号不能分享项目。')
+      return
+    }
+    if (currentId == null) {
+      setOpen(true)
+      useAssistantFeed.getState().push('请先保存项目，再分享。')
+      return
+    }
+    try {
+      const link = await api<ShareLink>(`/api/v1/projects/${currentId}/shares`, {
+        method: 'POST',
+        body: JSON.stringify({ days: 7 })
+      })
+      const url = `${window.location.origin}/share/${link.token}`
+      await navigator.clipboard.writeText(url)
+      message.success('分享链接已复制')
+      useAssistantFeed.getState().push('项目分享链接已复制。')
+    } catch (error) {
+      const text = error instanceof Error ? error.message : '分享失败'
+      message.error(text)
+      useAssistantFeed.getState().push(`项目没有分享：${text}`)
     }
   }
 

@@ -38,6 +38,20 @@ class LlmClientTest {
     }
 
     @Test
+    void readsToolCallsFromChatAndResponses() throws Exception {
+        var chat = mapper.readTree("""
+                {"choices":[{"message":{"content":"","tool_calls":[{"function":{"name":"operate_page","arguments":"{}"}}]}}]}
+                """);
+        assertEquals("operate_page", LlmClient.readToolCalls(chat).get(0).name());
+        var responses = mapper.readTree("""
+                {"output":[{"type":"function_call","name":"ask_user","arguments":"{\\"question\\":\\"哪里？\\"}"}]}
+                """);
+        assertEquals("ask_user", LlmClient.readToolCalls(responses).get(0).name());
+        assertTrue(LlmClient.toolRejected("模型接口返回 400。 tools is not supported"));
+        assertFalse(LlmClient.toolRejected("密钥无效或已失效，请在模型配置里更换 API Key。"));
+    }
+
+    @Test
     void explainsAuthAndModelErrorsInChinese() {
         assertTrue(LlmClient.explainHttpError(401, "{\"error\":{\"message\":\"Incorrect API key sk-abcdefghijklmnopqrstuvwxyz\"}}").contains("密钥无效"));
         assertFalse(LlmClient.explainHttpError(400, "{\"error\":\"bad sk-abcdefghijklmnopqrstuvwxyz\"}").contains("abcdefghijklmnopqrstuvwxyz"));

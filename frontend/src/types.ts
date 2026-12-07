@@ -159,6 +159,13 @@ export interface MapAction {
   label?: string
   points?: MarkerPoint[]
   regionCode?: string
+  args?: Record<string, string>
+}
+
+export interface SpeechStatus {
+  serverStt: boolean
+  serverTts: boolean
+  message: string
 }
 
 export interface DataTable {
@@ -172,6 +179,7 @@ export interface ChatResponse {
   source: string
   actions: MapAction[]
   tables: DataTable[]
+  choices?: string[]
 }
 
 export interface ChatMessage {
@@ -179,4 +187,6 @@ export interface ChatMessage {
   content: string
   tables?: DataTable[]
   source?: string
+  choices?: string[]
+  notes?: string[]
 }

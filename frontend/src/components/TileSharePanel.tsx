@@ -1,13 +1,17 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Button } from 'antd'
-import { createTileShare, TileShareLink } from '../api'
+import { useAssistantFeed } from '../assistantFeed'
+import { createTileShare, loadSession, TileShareLink } from '../api'
 import { LAYERS } from '../layers'
+import { ShareIntent, useShareSession } from '../shareSession'
 
 interface Props {
   regions: string[]
   bbox: [number, number, number, number]
   visible: Record<string, boolean>
 }
+
+const handledShareIds = new Set<number>()
 
 type Scope = 'regions' | 'bbox'
 type Days = 7 | 30 | 90
@@ -51,11 +55,85 @@ export default function TileSharePanel({ regions, bbox, visible }: Props) {
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState('')
   const [copied, setCopied] = useState('')
+  const intent = useShareSession((state) => state.intent)
   const regionKey = regions.join(',')
   const layerKey = layers.join(',')
   const bboxKey = bbox.map((value) => value.toFixed(5)).join(',')
   const selectionKey = [regionKey, layerKey, scope, String(days), scope === 'bbox' ? bboxKey : ''].join('|')
   const fresh = link != null && linkKey === selectionKey
+
+  useEffect(() => {
+    if (!intent || handledShareIds.has(intent.id)) {
+      return
+    }
+    handledShareIds.add(intent.id)
+    void runShareIntent(intent)
+  }, [intent])
+
+  async function runShareIntent(nextIntent: ShareIntent) {
+    const regionList = nextIntent.regionCodes?.length ? nextIntent.regionCodes : regions
+    const nextLayers = nextIntent.layers?.length ? nextIntent.layers : layers
+    const nextScope = nextIntent.scope ?? scope
+    const nextDays = nextIntent.days ?? days
+    if (nextIntent.layers?.length) {
+      setLayers(nextIntent.layers)
+    }
+    if (nextIntent.scope) {
+      setScope(nextIntent.scope)
+    }
+    if (nextIntent.days) {
+      setDays(nextIntent.days)
+    }
+    if (!loadSession()) {
+      useAssistantFeed.getState().push('切片服务需要登录。正在打开登录页。')
+      window.location.assign('/login')
+      return
+    }
+    if (!nextIntent.run) {
+      if (!link) {
+        useAssistantFeed.getState().push('还没有切片地址。可以说「生成道路的矢量切片」。')
+        return
+      }
+      const path = nextIntent.copy === 'xyz' ? link.xyzTemplate : link.tilejsonPath
+      await copy(path, nextIntent.copy === 'xyz' ? 'XYZ' : 'TileJSON')
+      useAssistantFeed.getState().push(nextIntent.copy === 'xyz' ? '已复制 XYZ 模板。' : '已复制 TileJSON。')
+      return
+    }
+    if (regionList.length === 0 || nextLayers.length === 0) {
+      useAssistantFeed.getState().push('生成切片前要先有省份和图层。')
+      return
+    }
+    setCreating(true)
+    setError('')
+    setCopied('')
+    try {
+      const box = bbox
+      const created = await createTileShare({
+        regions: regionList.join(','),
+        layers: nextLayers,
+        scope: nextScope,
+        days: nextDays,
+        ...(nextScope === 'bbox' ? { minLon: box[0], minLat: box[1], maxLon: box[2], maxLat: box[3] } : {})
+      })
+      setLink(created)
+      setLinkKey([regionList.join(','), nextLayers.join(','), nextScope, String(nextDays), nextScope === 'bbox' ? box.map((value) => value.toFixed(5)).join(',') : ''].join('|'))
+      if (nextIntent.copy) {
+        const path = nextIntent.copy === 'xyz' ? created.xyzTemplate : created.tilejsonPath
+        await copy(path, nextIntent.copy === 'xyz' ? 'XYZ' : 'TileJSON')
+        useAssistantFeed.getState().push(nextIntent.copy === 'xyz' ? '已生成切片地址，并复制了 XYZ。' : '已生成切片地址，并复制了 TileJSON。')
+      } else {
+        useAssistantFeed.getState().push('已生成切片地址，可以复制 TileJSON 或 XYZ。')
+      }
+    } catch (reason) {
+      setLink(null)
+      setLinkKey('')
+      const text = reason instanceof Error ? reason.message : '生成失败'
+      setError(text)
+      useAssistantFeed.getState().push(`切片没有生成：${text}`)
+    } finally {
+      setCreating(false)
+    }
+  }
 
   const shown = useMemo(() => {
     const query = keyword.trim().toLowerCase()

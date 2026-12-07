@@ -6,6 +6,8 @@ import com.aomap.ai.service.ChatService.ChatResponse;
 import com.aomap.ai.service.ModelConfigService;
 import com.aomap.ai.service.ModelConfigService.ModelForm;
 import com.aomap.ai.service.ModelConfigService.ModelView;
+import com.aomap.ai.service.SpeechGateway;
+import com.aomap.ai.service.SpeechSettings;
 import com.aomap.common.api.ApiResult;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -14,8 +16,11 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 
@@ -25,10 +30,14 @@ public class AiController {
 
     private final ModelConfigService models;
     private final ChatService chatService;
+    private final SpeechSettings speechSettings;
+    private final SpeechGateway speechGateway;
 
-    public AiController(ModelConfigService models, ChatService chatService) {
+    public AiController(ModelConfigService models, ChatService chatService, SpeechSettings speechSettings, SpeechGateway speechGateway) {
         this.models = models;
         this.chatService = chatService;
+        this.speechSettings = speechSettings;
+        this.speechGateway = speechGateway;
     }
 
     @GetMapping("/models")
@@ -65,5 +74,25 @@ public class AiController {
     @PostMapping("/chat")
     public ApiResult<ChatResponse> chat(@RequestBody ChatRequest request) {
         return ApiResult.ok(chatService.chat(request));
+    }
+
+    @GetMapping("/speech/status")
+    public ApiResult<SpeechSettings.SpeechStatus> speechStatus() {
+        return ApiResult.ok(speechSettings.status());
+    }
+
+    @PostMapping("/speech/transcribe")
+    public ApiResult<Map<String, String>> transcribe(@RequestParam("file") MultipartFile file) throws java.io.IOException {
+        String text = speechGateway.transcribe(file.getBytes(), file.getOriginalFilename(), file.getContentType());
+        return ApiResult.ok(Map.of("text", text));
+    }
+
+    @PostMapping("/speech/synthesize")
+    public ApiResult<Map<String, String>> synthesize(@RequestBody Map<String, String> body) {
+        byte[] audio = speechGateway.synthesize(body == null ? "" : body.get("text"));
+        return ApiResult.ok(Map.of(
+                "audioBase64", Base64.getEncoder().encodeToString(audio),
+                "contentType", "audio/mpeg"
+        ));
     }
 }

@@ -3,6 +3,7 @@ package com.aomap.ai.dialogue;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RuleDialogueEngineTest {
@@ -78,5 +79,74 @@ class RuleDialogueEngineTest {
     void helpAndUnknown() {
         assertTrue(engine.plan("你能做什么").orElseThrow().reply().contains("显示道路"));
         assertTrue(engine.plan("今天天气怎么样").isEmpty());
+    }
+
+    @Test
+    void asksWhenExportIsAmbiguousAndRunsAClearExport() {
+        DialoguePlan vague = engine.plan("导出").orElseThrow();
+        assertTrue(vague.actions().isEmpty());
+        assertTrue(vague.choices().stream().anyMatch(item -> item.contains("GeoJSON")));
+
+        DialoguePlan bbox = engine.plan("导出当前视野的 GeoJSON").orElseThrow();
+        MapAction export = bbox.actions().stream().filter(action -> "export_data".equals(action.type())).findFirst().orElseThrow();
+        assertEquals("geojson", export.args().get("format"));
+        assertEquals("bbox", export.args().get("scope"));
+        assertEquals("true", export.args().get("run"));
+        assertTrue(bbox.actions().stream().anyMatch(action -> "open_dock".equals(action.type())));
+
+        DialoguePlan city = engine.plan("按市导出合肥的道路为 KML").orElseThrow();
+        MapAction admin = city.actions().stream().filter(action -> "export_data".equals(action.type())).findFirst().orElseThrow();
+        assertEquals("kml", admin.args().get("format"));
+        assertEquals("admins", admin.args().get("scope"));
+        assertEquals("city", admin.args().get("adminLevel"));
+        assertEquals("合肥", admin.args().get("adminNames"));
+        assertEquals("anhui", admin.args().get("regions"));
+        assertEquals("highway", admin.layers().get(0));
+        assertTrue(city.actions().stream().anyMatch(action -> "fly_to".equals(action.type())));
+
+        DialoguePlan province = engine.plan("导出安徽省的道路为 Shapefile").orElseThrow();
+        MapAction regionExport = province.actions().stream().filter(action -> "export_data".equals(action.type())).findFirst().orElseThrow();
+        assertEquals("shp", regionExport.args().get("format"));
+        assertEquals("regions", regionExport.args().get("scope"));
+        assertEquals("anhui", regionExport.args().get("regions"));
+    }
+
+    @Test
+    void createsTileShareAndCopiesAddress() {
+        DialoguePlan share = engine.plan("生成 30 天的道路矢量切片").orElseThrow();
+        MapAction action = share.actions().stream().filter(item -> "tile_share".equals(item.type())).findFirst().orElseThrow();
+        assertEquals("30", action.args().get("days"));
+        assertEquals("true", action.args().get("run"));
+        assertEquals("highway", action.args().get("layers"));
+        DialoguePlan copy = engine.plan("复制 TileJSON").orElseThrow();
+        MapAction copyAction = copy.actions().stream().filter(item -> "tile_share".equals(item.type())).findFirst().orElseThrow();
+        assertEquals("false", copyAction.args().get("run"));
+        assertEquals("tilejson", copyAction.args().get("copy"));
+        DialoguePlan which = engine.plan("分享一下").orElseThrow();
+        assertTrue(which.choices().size() >= 2);
+    }
+
+    @Test
+    void drivesViewIngestAndLogin() {
+        assertEquals("1", engine.plan("放大一点").orElseThrow().actions().get(0).args().get("delta"));
+        assertEquals("layers", engine.plan("打开图层").orElseThrow().actions().get(0).args().get("panel"));
+        DialoguePlan provinces = engine.plan("勾选安徽和浙江").orElseThrow();
+        assertEquals("anhui,zhejiang", provinces.actions().get(0).args().get("codes"));
+        DialoguePlan download = engine.plan("下载安徽省").orElseThrow();
+        MapAction job = download.actions().stream().filter(action -> "ingest_job".equals(action.type())).findFirst().orElseThrow();
+        assertEquals("start", job.args().get("op"));
+        assertEquals("anhui", job.args().get("region"));
+        assertEquals("sign_out", engine.plan("退出登录").orElseThrow().actions().get(0).type());
+        assertTrue(engine.plan("切换风格").orElseThrow().choices().contains("切换深色风格"));
+        assertEquals("imagery", engine.plan("换成卫星底图").orElseThrow().actions().get(0).args().get("id"));
+        assertTrue(engine.plan("下载数据").orElseThrow().choices().stream().anyMatch(item -> item.contains("安徽")));
+    }
+
+    @Test
+    void keepsLayerCommandsAwayFromPageActions() {
+        DialoguePlan roads = engine.plan("显示道路").orElseThrow();
+        assertEquals("show_layers", roads.actions().get(0).type());
+        assertTrue(roads.actions().stream().noneMatch(action -> "export_data".equals(action.type()) || "open_dock".equals(action.type())));
+        assertFalse(engine.plan("只显示高速公路").orElseThrow().actions().isEmpty());
     }
 }

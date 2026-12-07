@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BgColorsOutlined, DatabaseOutlined, MessageOutlined, AppstoreOutlined } from '@ant-design/icons'
 import { Button, message } from 'antd'
 import { api, clearSession, loadSession } from '../api'
+import { useAssistantFeed } from '../assistantFeed'
+import { applyAssistantActions } from '../assistant/applyAssistant'
 import ChatPanel from '../components/ChatPanel'
 import ExportPanel from '../components/ExportPanel'
 import TileSharePanel from '../components/TileSharePanel'
@@ -12,10 +14,10 @@ import ModelModal from '../components/ModelModal'
 import ProjectMenu, { ProjectState } from '../components/ProjectMenu'
 import StylePanel from '../components/StylePanel'
 import { DEFAULT_VISIBLE, LAYERS } from '../layers'
-import { emptyOverrides, isThemeId, loadMapStyle, loadThemeOverrides, paintLayers, resetStoredStyles, resolveStyle, saveMapStyle, swatchOf, ThemeId } from '../mapStyle'
+import { isThemeId, loadMapStyle, loadThemeOverrides, resolveStyle, saveMapStyle, swatchOf, ThemeId } from '../mapStyle'
 import { useExportSession } from '../exportSession'
 import { useMapSession } from '../store/mapSession'
-import { ChatMessage, ChatResponse, JobView, LayerCount, LogView, MapAction, MarkerPoint, PrebuildStatus, RegionOption, SourceOption, SourceProbe } from '../types'
+import { ChatMessage, ChatResponse, JobView, LayerCount, LogView, MarkerPoint, PrebuildStatus, RegionOption, SourceOption, SourceProbe } from '../types'
 
 const SOURCE_KEY = 'aomap.downloadSource'
 
@@ -256,7 +258,8 @@ export default function Workbench() {
   }
 
   function fitMapRegions() {
-    const picked = regions.filter((item) => mapRegions.includes(item.code))
+    const selected = useMapSession.getState().mapRegions
+    const picked = regions.filter((item) => selected.includes(item.code))
     if (picked.length === 0) {
       return
     }
@@ -345,69 +348,101 @@ export default function Workbench() {
     }
   }
 
-  function applyActions(actions: MapAction[]) {
-    setVisible((current) => {
-      const next = { ...current }
-      for (const action of actions) {
-        if (action.type === 'show_layers') {
-          action.layers?.forEach((layer) => { next[layer] = true })
-        }
-        if (action.type === 'hide_layers') {
-          action.layers?.forEach((layer) => { next[layer] = false })
-        }
-        if (action.type === 'only_layers') {
-          LAYERS.forEach((layer) => { next[layer.id] = action.layers?.includes(layer.id) ?? false })
-        }
-      }
-      return next
-    })
-    setFilters((current) => {
-      const next = { ...current }
-      for (const action of actions) {
-        if (action.type === 'only_layers') {
-          LAYERS.forEach((layer) => { next[layer.id] = undefined })
-        }
-        if ((action.type === 'show_layers' || action.type === 'only_layers') && action.filters) {
-          Object.entries(action.filters).forEach(([layer, subtypes]) => { next[layer] = subtypes })
-        }
-        if (action.type === 'show_layers' && action.layers && !action.filters) {
-          action.layers.forEach((layer) => { next[layer] = undefined })
-        }
-      }
-      return next
-    })
-    for (const action of actions) {
-      if (action.type === 'fly_to' && action.center && action.center.length >= 2) {
-        if (action.regionCode) {
-          includeRegion(action.regionCode)
-        }
-        flyTo([action.center[0], action.center[1]], action.zoom ?? 11)
-      }
-      if (action.type === 'markers') {
-        setMarkers(action.points ?? [])
-      }
-      if (action.type === 'clear_markers') {
-        setMarkers([])
-      }
-      if (action.type === 'set_style' && action.label === 'reset') {
-        resetStoredStyles()
-        setThemeId('light')
-        setStyleOverrides(emptyOverrides())
-      } else if (action.type === 'set_style' && isThemeId(action.label)) {
-        const nextTheme = action.label
-        setThemeId(nextTheme)
-        setStyleOverrides(loadThemeOverrides(nextTheme))
-      }
-      if (action.type === 'paint_layer' && action.label && action.layers && action.layers.length > 0) {
-        const layers = action.layers
-        const color = action.label
-        const actionFilters = action.filters
-        setStyleOverrides((current) => paintLayers(current, layers, color, actionFilters))
+  async function runIngest(args: Record<string, string>) {
+    if (!loadSession()) {
+      window.location.assign('/login')
+      return '这个操作需要登录。正在打开登录页。'
+    }
+    const op = args.op || ''
+    if (op === 'source') {
+      const source = args.source === 'geofabrik' ? 'geofabrik' : 'osm-france'
+      chooseSource(source)
+      return source === 'geofabrik' ? '已改用 Geofabrik。' : '已改用 OSM France。'
+    }
+    if (op === 'prebuild') {
+      try {
+        const status = await api<PrebuildStatus>('/api/v1/geo/tiles/prebuild', {
+          method: 'POST',
+          body: JSON.stringify({ maxZoom: 6 })
+        })
+        setPrebuild(status)
+        return '已开始预生成全国低缩放瓦片。'
+      } catch (error) {
+        return error instanceof Error ? error.message : '预生成失败'
       }
     }
+    const code = args.region || regionCode
+    if (op === 'test') {
+      if (!code) {
+        return '请先选择要下载的省份。'
+      }
+      setRegionCode(code)
+      try {
+        const result = await api<SourceProbe>('/api/v1/ingest/sources/test', {
+          method: 'POST',
+          body: JSON.stringify({ regionCode: code, sourceId: args.source || sourceId })
+        })
+        setProbe(result)
+        return result.ok ? `下载源可以连接：${result.message}` : `下载源不可用：${result.message}`
+      } catch (error) {
+        return error instanceof Error ? error.message : '连接测试失败'
+      }
+    }
+    if (op === 'cancel') {
+      if (!job || (job.status !== 'QUEUED' && job.status !== 'RUNNING')) {
+        return '当前没有可取消的入库任务。'
+      }
+      try {
+        const updated = await api<JobView>(`/api/v1/ingest/jobs/${job.id}/cancel`, { method: 'POST' })
+        setJob(updated)
+        return '已取消入库任务。'
+      } catch (error) {
+        return error instanceof Error ? error.message : '取消失败'
+      }
+    }
+    if (op === 'retry') {
+      if (!job || (job.status !== 'FAILED' && job.status !== 'CANCELLED')) {
+        return '当前没有可重试的任务。'
+      }
+      try {
+        const created = await api<JobView>(`/api/v1/ingest/jobs/${job.id}/retry`, { method: 'POST' })
+        setJob(created)
+        setActiveCount((count) => Math.max(count, 1))
+        return '已重新加入下载队列。'
+      } catch (error) {
+        return error instanceof Error ? error.message : '重试失败'
+      }
+    }
+    if (op === 'start') {
+      if (!code) {
+        return '请说明要下载哪个省。'
+      }
+      if (args.source) {
+        chooseSource(args.source)
+      }
+      setRegionCode(code)
+      try {
+        const created = await api<JobView>('/api/v1/ingest/jobs', {
+          method: 'POST',
+          body: JSON.stringify({ regionCode: code, sourceId: args.source || sourceId })
+        })
+        setJob(created)
+        setActiveCount((count) => Math.max(count, 1))
+        const region = regionsRef.current.find((item) => item.code === code)
+        return `已把${region?.name ?? code}加入下载队列。`
+      } catch (error) {
+        return error instanceof Error ? error.message : '下载没有开始'
+      }
+    }
+    return '没有识别这个数据操作。'
   }
 
   async function send(text: string) {
+    if (!loadSession()) {
+      setMessages((current) => [...current, { role: 'user', content: text }, { role: 'assistant', content: '请先登录后再使用地图助手。' }])
+      window.location.assign('/login')
+      return
+    }
     const history = [...messages, { role: 'user' as const, content: text }]
     setMessages(history)
     setChatting(true)
@@ -424,18 +459,72 @@ export default function Workbench() {
             bbox,
             visibleLayers: Object.keys(visible).filter((key) => visible[key]),
             regionCode: mapRegions[0] ?? regionCode,
-            regionCodes: mapRegions
+            regionCodes: mapRegions,
+            themeId,
+            dock: dockOpen ? dock : ''
           }
         })
       })
-      applyActions(result.actions ?? [])
-      setMessages([...history, { role: 'assistant', content: result.reply, tables: result.tables, source: result.source }])
+      const notes = await applyAssistantActions(result.actions ?? [], {
+        regions,
+        setVisible,
+        setFilters,
+        setMarkers,
+        setThemeId,
+        setStyleOverrides,
+        includeRegion,
+        fitMapRegions,
+        openDock: (panel) => {
+          setDock(panel)
+          setDockOpen(true)
+        },
+        closeDock: () => setDockOpen(false),
+        closeAssistant: () => setAssistantOpen(false),
+        openModels: () => setModelOpen(true),
+        ingest: runIngest
+      })
+      setMessages([...history, {
+        role: 'assistant',
+        content: result.reply,
+        tables: result.tables,
+        source: result.source,
+        choices: result.choices,
+        notes
+      }])
     } catch (error) {
-      setMessages([...history, { role: 'error', content: error instanceof Error ? error.message : '对话失败' }])
+      const text = error instanceof Error ? error.message : '对话失败'
+      if (text.includes('登录')) {
+        setMessages([...history, { role: 'assistant', content: '登录已失效。请重新登录后再试。', choices: ['我要登录'] }])
+      } else {
+        setMessages([...history, { role: 'error', content: text }])
+      }
     } finally {
       setChatting(false)
     }
   }
+
+  const feedItems = useAssistantFeed((state) => state.items)
+  useEffect(() => {
+    if (feedItems.length === 0) {
+      return
+    }
+    const texts = useAssistantFeed.getState().drain()
+    if (texts.length === 0) {
+      return
+    }
+    setMessages((current) => {
+      if (current.length === 0) {
+        return [{ role: 'assistant', content: texts.join('\n') }]
+      }
+      const copy = [...current]
+      const last = copy[copy.length - 1]
+      if (last?.role === 'assistant') {
+        copy[copy.length - 1] = { ...last, notes: [...(last.notes ?? []), ...texts] }
+        return copy
+      }
+      return [...copy, { role: 'assistant', content: texts.join('\n') }]
+    })
+  }, [feedItems])
 
   const mapNotice = useMemo(() => {
     if (regions.length === 0 || mapRegions.length === 0) {
