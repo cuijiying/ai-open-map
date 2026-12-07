@@ -1,6 +1,6 @@
 # AI Open Map
 
-面向中国省级 OpenStreetMap 数据的本地 WebGIS。可以下载并解析 Geofabrik 的省级 PBF，写入带 PostGIS 的 PostgreSQL，按图层输出矢量切片。地图上可以同时显示多个省。下载、解析和建索引期间，已经发布的省份切片仍可访问。也可以用中文指令操作地图。
+面向中国省级 OpenStreetMap 数据的本地 WebGIS。可以下载并解析 Geofabrik 的省级 PBF，写入带 PostGIS 的 PostgreSQL，按图层输出矢量切片。地图上可以同时显示多个省。下载、解析和建索引期间，已经发布的省份切片仍可访问。也可以用中文指令操作地图，或把选定图层发成带令牌的矢量切片地址，贴到 QGIS 或 MapLibre。
 
 地图数据来自 OpenStreetMap，使用时需保留署名：[© OpenStreetMap contributors](https://www.openstreetmap.org/copyright)，许可为 ODbL。
 

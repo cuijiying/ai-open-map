@@ -37,6 +37,10 @@ management:
 app:
   tiles:
     dir: ${TILE_DIR:data/tiles}
+    public-base-url: ${APP_PUBLIC_BASE_URL:}
+
+auth:
+  jwt-secret: ${AUTH_JWT_SECRET:aomap-local-dev-secret-change-me}
 
 logging:
   charset:

@@ -47,10 +47,15 @@ public class AuthGatewayFilter implements GlobalFilter, Ordered {
         }
     }
 
-    private static boolean isPublic(String path) {
+    /**
+     * 切片分享的取数地址自己带令牌，QGIS 一类客户端不会加登录头。
+     * 签发仍走 {@code /api/v1/geo/tiles/shares}，和别的地图接口一样要登录。
+     */
+    static boolean isPublic(String path) {
         return path.startsWith("/api/v1/auth/login")
                 || path.startsWith("/api/v1/auth/register")
                 || path.startsWith("/api/v1/shares/")
+                || path.startsWith("/api/v1/tiles/shares/")
                 || path.startsWith("/actuator");
     }
 
