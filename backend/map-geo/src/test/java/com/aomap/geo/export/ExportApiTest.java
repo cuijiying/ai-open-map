@@ -1,6 +1,10 @@
 package com.aomap.geo.export;
 
 import com.aomap.common.web.ApiExceptionHandler;
+import com.aomap.geo.admin.AdminId;
+import com.aomap.geo.admin.AdminService;
+import com.aomap.geo.admin.AdminSource;
+import com.aomap.geo.admin.AdminUnit;
 import com.aomap.geo.web.ExportController;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -186,9 +190,12 @@ class ExportApiTest {
         List<Object> params = new ArrayList<>();
         ExportQuery query = ExportQuery.parse("anhui,zhejiang", "highway,building", "bbox", 117.0, 31.0, 118.0, 32.0);
         String sql = ExportSql.stream(query, 10, params);
+        assertTrue(sql.startsWith("SELECT osm_id"), sql);
+        assertTrue(sql.contains("ST_AsGeoJSON(ST_Force2D(geom), 6) FROM osm_feature WHERE"), sql);
         assertFalse(sql.contains("anhui"));
         assertTrue(sql.contains("region_code IN (?,?)"));
         assertTrue(sql.contains("ST_MakeEnvelope(?, ?, ?, ?, 4326)"));
+        assertFalse(sql.contains("ST_Intersects"));
         assertEquals(List.of("anhui", "zhejiang", "building", "highway"), params.subList(0, 4));
         assertEquals(117.0, (Double) params.get(4));
         assertEquals(10, params.get(params.size() - 1));
@@ -230,6 +237,149 @@ class ExportApiTest {
         String text = new String(fitted, StandardCharsets.UTF_8).trim();
         assertEquals(3, text.codePointCount(0, text.length()));
         assertEquals(9, text.getBytes(StandardCharsets.UTF_8).length);
+    }
+
+    @Test
+    void adminScopeExportsOnlyFeaturesInsideTheDivision() throws Exception {
+        AdminUnit district = district();
+        ListSource source = new ListSource(List.of(road(), building(), place(), office()), Map.of(district.id(), districtPolygon()));
+        ExportService service = new ExportService(source, new AdminService(new MemoryAdmins(List.of(district, provinceUnit()))), 10);
+        MockMvc adminMvc = MockMvcBuilders.standaloneSetup(new ExportController(service))
+                .setControllerAdvice(new ApiExceptionHandler())
+                .build();
+
+        byte[] body = adminMvc.perform(post("/api/v1/geo/export")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"regions":"anhui","layers":["highway","place"],"format":"geojson","scope":"admins",
+                                 "admins":["anhui:relation:9001"]}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Disposition", "attachment; filename=\"aomap-anhui-admins1-highway-place.geojson\""))
+                .andReturn().getResponse().getContentAsByteArray();
+        JsonNode json = MAPPER.readTree(body);
+        assertEquals(2, json.get("features").size());
+        assertEquals("合肥", json.get("features").get(0).get("properties").get("name").asText());
+        assertEquals("市政府", json.get("features").get(1).get("properties").get("name").asText());
+
+        adminMvc.perform(get("/api/v1/geo/export/preview")
+                        .param("regions", "anhui")
+                        .param("layers", "highway,place")
+                        .param("scope", "admins")
+                        .param("admins", "anhui:relation:9001"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.scope").value("admins"))
+                .andExpect(jsonPath("$.data.scopeLabel").value("庐阳区"))
+                .andExpect(jsonPath("$.data.total").value(2))
+                .andExpect(jsonPath("$.data.admins[0].levelLabel").value("县"))
+                .andExpect(jsonPath("$.data.bbox[0]").value(117.2));
+
+        adminMvc.perform(get("/api/v1/geo/export/sample")
+                        .param("regions", "anhui")
+                        .param("layers", "place")
+                        .param("scope", "admins")
+                        .param("admins", "anhui:relation:9001"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.returned").value(2))
+                .andExpect(jsonPath("$.data.truncated").value(false))
+                .andExpect(jsonPath("$.data.geojson.type").value("FeatureCollection"))
+                .andExpect(jsonPath("$.data.geojson.features[0].properties.name").value("合肥"));
+
+        ExportSample limited = new ExportService(source, new AdminService(new MemoryAdmins(List.of(district))), 1)
+                .sample("anhui", "place", "admins", null, null, null, null, "anhui:relation:9001");
+        assertEquals(1, limited.returned());
+        assertTrue(limited.truncated());
+        assertEquals(2, limited.total());
+
+        adminMvc.perform(post("/api/v1/geo/export")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"regions":"anhui","layers":["highway"],"format":"geojson","scope":"admins",
+                                 "admins":["anhui:relation:9001"]}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("庐阳区")))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("没有可导出的道路")));
+
+        adminMvc.perform(post("/api/v1/geo/export")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"regions":"anhui","layers":["highway"],"format":"geojson","scope":"admins"}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("请选择市或县")));
+
+        adminMvc.perform(post("/api/v1/geo/export")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"regions":"anhui","layers":["highway"],"format":"geojson","scope":"admins",
+                                 "admins":["anhui:relation:1"]}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("请选择市或县")));
+
+        adminMvc.perform(post("/api/v1/geo/export")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"regions":"anhui","layers":["highway"],"format":"geojson","scope":"admins",
+                                 "admins":["anhui:relation:404"]}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("未知行政区")));
+    }
+
+    @Test
+    void adminSqlUsesPlaceholdersAndIntersectsWithoutClipping() {
+        List<Object> params = new ArrayList<>();
+        ExportQuery query = ExportQuery.parse("anhui", "highway", "admins", null, null, null, null, "anhui:relation:9001,anhui:way:8");
+        String sql = ExportSql.census(query, params);
+        assertTrue(sql.startsWith("SELECT layer, COUNT(*)"), sql);
+        assertFalse(sql.contains("9001"));
+        assertFalse(sql.contains("anhui"));
+        assertTrue(sql.contains("ST_Intersects(osm_feature.geom, admin.geom)"));
+        assertFalse(sql.contains("ST_Intersection("));
+        assertEquals(List.of("anhui", "highway", "anhui", "relation", 9001L, "way", 8L), params);
+        List<Object> sampleParams = new ArrayList<>();
+        String sample = ExportSql.sample(query, 200, sampleParams);
+        assertTrue(sample.contains("ST_SimplifyPreserveTopology"), sample);
+        assertTrue(sample.contains("ST_Dimension(geom) = 0"), sample);
+        assertTrue(sample.contains(" FROM osm_feature WHERE"), sample);
+        assertEquals(200, sampleParams.get(sampleParams.size() - 1));
+
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> ExportQuery.parse("anhui", "highway", "admins", null, null, null, null, "zhejiang:relation:5"));
+    }
+
+    private static AdminUnit district() {
+        return new AdminUnit(
+                "anhui:relation:9001", "anhui", 9001, "relation", "7", "county", "庐阳区", null,
+                117.2, 31.8, 117.4, 31.95, null
+        );
+    }
+
+    private static AdminUnit provinceUnit() {
+        return new AdminUnit(
+                "anhui:relation:1", "anhui", 1, "relation", "4", "province", "安徽省", null,
+                114.8, 29.4, 119.6, 34.6, null
+        );
+    }
+
+    private static Geometry districtPolygon() {
+        return new Geometry.Polygon(List.of(new Geometry.Ring(List.of(
+                new Geometry.LonLat(117.2, 31.8),
+                new Geometry.LonLat(117.4, 31.8),
+                new Geometry.LonLat(117.4, 31.95),
+                new Geometry.LonLat(117.2, 31.95),
+                new Geometry.LonLat(117.2, 31.8)
+        ), false)));
+    }
+
+    private static ExportFeature office() {
+        return new ExportFeature(
+                44, "node", "place", "city", "市政府", "anhui",
+                Map.of("place", "city"),
+                new Geometry.Point(117.3, 31.85)
+        );
     }
 
     private static ExportFeature road() {
@@ -363,9 +513,15 @@ class ExportApiTest {
 
     private static final class ListSource implements FeatureExportSource {
         private final List<ExportFeature> features;
+        private final Map<String, Geometry> areas;
 
         private ListSource(List<ExportFeature> features) {
+            this(features, Map.of());
+        }
+
+        private ListSource(List<ExportFeature> features, Map<String, Geometry> areas) {
             this.features = features;
+            this.areas = areas;
         }
 
         @Override
@@ -398,12 +554,85 @@ class ExportApiTest {
             if (!query.layers().contains(feature.layer()) || !query.regions().contains(feature.regionCode())) {
                 return false;
             }
+            if (query.useAdmins() && !insideAdmin(query, feature)) {
+                return false;
+            }
             if (!query.useBbox()) {
                 return true;
             }
             double[] box = envelope(feature.geometry());
             return box[0] <= query.maxLon() && box[2] >= query.minLon()
                     && box[1] <= query.maxLat() && box[3] >= query.minLat();
+        }
+
+        /** 测试替身用顶点落在区划面内判断相交。正式 SQL 用 ST_Intersects，并且不裁切。 */
+        private boolean insideAdmin(ExportQuery query, ExportFeature feature) {
+            for (AdminId id : query.admins()) {
+                Geometry area = areas.get(id.text());
+                if (area == null) {
+                    continue;
+                }
+                for (Geometry.LonLat point : vertices(feature.geometry())) {
+                    if (contains(area, point.lon(), point.lat())) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private List<Geometry.LonLat> vertices(Geometry geometry) {
+            List<Geometry.LonLat> points = new ArrayList<>();
+            collect(points, geometry);
+            return points;
+        }
+
+        private void collect(List<Geometry.LonLat> points, Geometry geometry) {
+            if (geometry instanceof Geometry.Point point) {
+                points.add(new Geometry.LonLat(point.lon(), point.lat()));
+            } else if (geometry instanceof Geometry.MultiPoint multi) {
+                points.addAll(multi.points());
+            } else if (geometry instanceof Geometry.Line line) {
+                line.parts().forEach(points::addAll);
+            } else if (geometry instanceof Geometry.Polygon polygon) {
+                polygon.rings().forEach(ring -> points.addAll(ring.points()));
+            } else if (geometry instanceof Geometry.Collection collection) {
+                collection.parts().forEach(part -> collect(points, part));
+            }
+        }
+
+        private boolean contains(Geometry geometry, double lon, double lat) {
+            if (!(geometry instanceof Geometry.Polygon polygon)) {
+                return false;
+            }
+            boolean inside = false;
+            for (Geometry.Ring ring : polygon.rings()) {
+                boolean hit = pointInRing(ring.points(), lon, lat);
+                if (ring.hole()) {
+                    if (hit) {
+                        return false;
+                    }
+                } else if (hit) {
+                    inside = true;
+                }
+            }
+            return inside;
+        }
+
+        private boolean pointInRing(List<Geometry.LonLat> ring, double x, double y) {
+            boolean inside = false;
+            for (int i = 0, j = ring.size() - 1; i < ring.size(); j = i++) {
+                double xi = ring.get(i).lon();
+                double yi = ring.get(i).lat();
+                double xj = ring.get(j).lon();
+                double yj = ring.get(j).lat();
+                boolean cross = (yi > y) != (yj > y)
+                        && x < (xj - xi) * (y - yi) / ((yj - yi) == 0 ? 1e-12 : (yj - yi)) + xi;
+                if (cross) {
+                    inside = !inside;
+                }
+            }
+            return inside;
         }
 
         private double[] envelope(Geometry geometry) {
@@ -431,6 +660,25 @@ class ExportApiTest {
             box[1] = Math.min(box[1], lat);
             box[2] = Math.max(box[2], lon);
             box[3] = Math.max(box[3], lat);
+        }
+    }
+
+    private static final class MemoryAdmins implements AdminSource {
+        private final List<AdminUnit> units;
+
+        private MemoryAdmins(List<AdminUnit> units) {
+            this.units = units;
+        }
+
+        @Override
+        public List<AdminUnit> list(List<String> regions) {
+            return units.stream().filter(unit -> regions.contains(unit.region())).toList();
+        }
+
+        @Override
+        public List<AdminUnit> find(List<String> regions, List<AdminId> ids) {
+            List<String> wanted = ids.stream().map(AdminId::text).toList();
+            return units.stream().filter(unit -> regions.contains(unit.region()) && wanted.contains(unit.id())).toList();
         }
     }
 }

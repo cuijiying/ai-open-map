@@ -2,6 +2,7 @@ package com.aomap.geo.web;
 
 import com.aomap.common.api.ApiResult;
 import com.aomap.geo.export.ExportPreview;
+import com.aomap.geo.export.ExportSample;
 import com.aomap.geo.export.ExportService;
 import com.aomap.geo.export.PreparedExport;
 import jakarta.servlet.http.HttpServletResponse;
@@ -31,8 +32,21 @@ public class ExportController {
                                             @RequestParam(required = false) Double minLon,
                                             @RequestParam(required = false) Double minLat,
                                             @RequestParam(required = false) Double maxLon,
-                                            @RequestParam(required = false) Double maxLat) {
-        return ApiResult.ok(exports.preview(regions, layers, scope, minLon, minLat, maxLon, maxLat));
+                                            @RequestParam(required = false) Double maxLat,
+                                            @RequestParam(required = false) String admins) {
+        return ApiResult.ok(exports.preview(regions, layers, scope, minLon, minLat, maxLon, maxLat, admins));
+    }
+
+    @GetMapping("/api/v1/geo/export/sample")
+    public ApiResult<ExportSample> sample(@RequestParam(required = false) String regions,
+                                                               @RequestParam(required = false) String layers,
+                                                               @RequestParam(required = false) String scope,
+                                                               @RequestParam(required = false) Double minLon,
+                                                               @RequestParam(required = false) Double minLat,
+                                                               @RequestParam(required = false) Double maxLon,
+                                                               @RequestParam(required = false) Double maxLat,
+                                                               @RequestParam(required = false) String admins) throws IOException {
+        return ApiResult.ok(exports.sample(regions, layers, scope, minLon, minLat, maxLon, maxLat, admins));
     }
 
     /**
@@ -48,7 +62,8 @@ public class ExportController {
                 body.minLon(),
                 body.minLat(),
                 body.maxLon(),
-                body.maxLat()
+                body.maxLat(),
+                body.admins() == null || body.admins().isEmpty() ? null : String.join(",", body.admins())
         );
         response.setStatus(HttpServletResponse.SC_OK);
         response.setContentType(prepared.mediaType().toString());
@@ -66,7 +81,8 @@ public class ExportController {
             Double minLon,
             Double minLat,
             Double maxLon,
-            Double maxLat
+            Double maxLat,
+            List<String> admins
     ) {
     }
 }
