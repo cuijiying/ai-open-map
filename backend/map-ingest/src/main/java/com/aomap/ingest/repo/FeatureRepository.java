@@ -19,6 +19,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 @Repository
@@ -95,9 +96,25 @@ public class FeatureRepository {
         }
     }
 
-    public long copyIntoBuild(long jobId, String regionCode) {
+    public CopyResult copyIntoBuild(long jobId, String regionCode) {
         String code = FeatureTables.requireCode(regionCode);
         String table = FeatureTables.build(code);
+        try {
+            return new CopyResult(insertAll(jobId, code, table), 0, "");
+        } catch (SQLException ex) {
+            if (!isGeometryParseFailure(ex)) {
+                throw new IllegalStateException("写入发布缓冲失败: " + ex.getMessage(), ex);
+            }
+            log.warn("整批写入发布缓冲失败，改为跳过无法解析的几何: {}", ex.getMessage());
+            try {
+                return insertSkippingUnparsed(jobId, code, table);
+            } catch (SQLException nested) {
+                throw new IllegalStateException("写入发布缓冲失败: " + nested.getMessage(), nested);
+            }
+        }
+    }
+
+    private long insertAll(long jobId, String code, String table) throws SQLException {
         try (Connection connection = dataSource.getConnection()) {
             connection.setAutoCommit(false);
             try {
@@ -119,9 +136,105 @@ public class FeatureRepository {
             } finally {
                 restoreAutoCommit(connection);
             }
-        } catch (SQLException ex) {
-            throw new IllegalStateException("写入发布缓冲失败: " + ex.getMessage(), ex);
         }
+    }
+
+    private CopyResult insertSkippingUnparsed(long jobId, String code, String table) throws SQLException {
+        try (Connection connection = dataSource.getConnection()) {
+            connection.setAutoCommit(false);
+            try {
+                try (Statement statement = connection.createStatement()) {
+                    statement.execute("SET LOCAL statement_timeout = 0");
+                    statement.execute(PublishSql.tryGeomFunction());
+                    statement.execute(PublishSql.dropParsedGeoms());
+                    statement.execute(PublishSql.parseStageGeoms(jobId));
+                }
+                long loaded;
+                try (PreparedStatement statement = connection.prepareStatement(PublishSql.insertParsed(table))) {
+                    statement.setString(1, code);
+                    statement.setLong(2, jobId);
+                    loaded = statement.executeUpdate();
+                }
+                List<String> skipped = new ArrayList<>();
+                try (Statement statement = connection.createStatement();
+                     ResultSet rows = statement.executeQuery(PublishSql.selectUnparsed())) {
+                    while (rows.next()) {
+                        skipped.add(skippedLabel(rows));
+                    }
+                }
+                connection.commit();
+                String note = skipNote(loaded, skipped);
+                logSkipped(skipped, note);
+                return new CopyResult(loaded, skipped.size(), note);
+            } catch (SQLException ex) {
+                connection.rollback();
+                throw ex;
+            } finally {
+                restoreAutoCommit(connection);
+            }
+        }
+    }
+
+    private static void logSkipped(List<String> skipped, String note) {
+        if (skipped.isEmpty()) {
+            return;
+        }
+        int limit = Math.min(skipped.size(), 50);
+        for (int i = 0; i < limit; i++) {
+            log.warn("跳过无法入库的几何 {}", skipped.get(i));
+        }
+        if (skipped.size() > limit) {
+            log.warn("另有 {} 条无法入库的几何未逐条列出", skipped.size() - limit);
+        }
+        log.warn(note);
+    }
+
+    private static String skippedLabel(ResultSet rows) throws SQLException {
+        String subType = rows.getString(4);
+        String label = rows.getString(2) + "/" + rows.getLong(1) + "/" + rows.getString(3);
+        if (subType != null && !subType.isBlank()) {
+            label += "/" + subType;
+        }
+        return label;
+    }
+
+    private static String skipNote(long loaded, List<String> skipped) {
+        if (skipped.isEmpty()) {
+            return "";
+        }
+        StringBuilder builder = new StringBuilder();
+        builder.append("已写入 ").append(loaded).append(" 条，跳过 ").append(skipped.size()).append(" 条无法解析的几何：");
+        int limit = Math.min(skipped.size(), 20);
+        for (int i = 0; i < limit; i++) {
+            if (i > 0) {
+                builder.append('，');
+            }
+            builder.append(skipped.get(i));
+        }
+        if (skipped.size() > limit) {
+            builder.append(" 等");
+        }
+        return builder.toString();
+    }
+
+    static boolean isGeometryParseFailure(Throwable error) {
+        for (Throwable current = error; current != null; current = current.getCause()) {
+            String message = current.getMessage();
+            if (message == null) {
+                continue;
+            }
+            String text = message.toLowerCase(Locale.ROOT);
+            if (text.contains("non-closed")
+                    || text.contains("parse error")
+                    || text.contains("linearring")
+                    || text.contains("invalid number of points")
+                    || text.contains("geometry requires more points")
+                    || text.contains("too few points")
+                    || text.contains("geometry contains")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public void indexBuild(String regionCode) {
@@ -308,6 +421,9 @@ public class FeatureRepository {
                 || value.indexOf('\r') >= 0;
         String escaped = value.replace("\"", "\"\"");
         return quote ? "\"" + escaped + "\"" : escaped;
+    }
+
+    public record CopyResult(long loaded, long skipped, String note) {
     }
 
     public record StagedFeature(

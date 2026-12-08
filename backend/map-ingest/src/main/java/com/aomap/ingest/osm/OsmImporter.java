@@ -75,9 +75,15 @@ public class OsmImporter {
         progress.report("IMPORT", 82, "解析完成，共 " + staged + " 条要素。开始写入该省缓冲，已发布的切片仍可使用");
         features.startBuild(regionCode);
         try {
-            long loaded = features.copyIntoBuild(jobId, regionCode);
-            if (loaded == 0) {
-                throw new IllegalStateException("没有可发布的要素");
+            FeatureRepository.CopyResult loaded = features.copyIntoBuild(jobId, regionCode);
+            if (loaded.loaded() == 0) {
+                String detail = loaded.skipped() > 0
+                        ? "没有可发布的要素，" + loaded.skipped() + " 条几何无法解析"
+                        : "没有可发布的要素";
+                throw new IllegalStateException(detail);
+            }
+            if (loaded.skipped() > 0) {
+                progress.report("IMPORT", 92, loaded.note());
             }
             progress.report("INDEX", 90, "正在为该省建立空间索引，其他省份的切片不受影响");
             features.indexBuild(regionCode);

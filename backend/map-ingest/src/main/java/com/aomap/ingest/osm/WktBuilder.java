@@ -73,11 +73,7 @@ public final class WktBuilder {
         if (points.size() < 3) {
             return null;
         }
-        double[] first = points.get(0);
-        double[] last = points.get(points.size() - 1);
-        if (!same(first, last)) {
-            points.add(new double[]{first[0], first[1]});
-        }
+        closeRing(points);
         if (points.size() < 4) {
             return null;
         }
@@ -104,8 +100,20 @@ public final class WktBuilder {
         return points;
     }
 
+    /**
+     * 坐标固定写成 7 位小数。浮点差小于 1e-7 的两点，格式化后仍可能落到相邻的末位，
+     * PostGIS 会把这样的环判成未闭合。是否为同一点只看写出后的文本。
+     */
     private static boolean same(double[] a, double[] b) {
-        return Math.abs(a[0] - b[0]) < 1e-7 && Math.abs(a[1] - b[1]) < 1e-7;
+        return coordinate(a[0]).equals(coordinate(b[0])) && coordinate(a[1]).equals(coordinate(b[1]));
+    }
+
+    private static void closeRing(List<double[]> points) {
+        double[] first = points.get(0);
+        double[] last = points.get(points.size() - 1);
+        if (!same(first, last)) {
+            points.add(new double[]{first[0], first[1]});
+        }
     }
 
     private static String ringBody(List<double[]> lonLat) {
@@ -113,15 +121,15 @@ public final class WktBuilder {
         if (points.size() < 3) {
             return null;
         }
-        double[] first = points.get(0);
-        double[] last = points.get(points.size() - 1);
-        if (!same(first, last)) {
-            points.add(new double[]{first[0], first[1]});
-        }
+        closeRing(points);
         if (points.size() < 4) {
             return null;
         }
         return join(points);
+    }
+
+    private static String coordinate(double value) {
+        return String.format(Locale.ROOT, "%.7f", value);
     }
 
     private static String join(List<double[]> points) {
@@ -131,7 +139,7 @@ public final class WktBuilder {
                 builder.append(',');
             }
             double[] point = points.get(i);
-            builder.append(String.format(Locale.ROOT, "%.7f %.7f", point[0], point[1]));
+            builder.append(coordinate(point[0])).append(' ').append(coordinate(point[1]));
         }
         return builder.toString();
     }

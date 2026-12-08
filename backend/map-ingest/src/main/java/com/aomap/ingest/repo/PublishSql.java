@@ -59,6 +59,73 @@ public final class PublishSql {
                 """.formatted(table);
     }
 
+    /**
+     * 整批 ST_GeomFromText 遇到坏几何会让整个省回滚。
+     * 只在那次失败之后使用：能解析的照常写入，解析失败的行留给调用方记录。
+     */
+    public static String tryGeomFunction() {
+        return """
+                CREATE OR REPLACE FUNCTION pg_temp.try_geom_4326(wkt text)
+                RETURNS geometry
+                LANGUAGE plpgsql
+                AS $try$
+                BEGIN
+                    RETURN ST_GeomFromText(wkt, 4326);
+                EXCEPTION
+                    WHEN OTHERS THEN
+                        RETURN NULL;
+                END;
+                $try$
+                """;
+    }
+
+    public static String dropParsedGeoms() {
+        return "DROP TABLE IF EXISTS pg_temp.osm_ingest_parsed";
+    }
+
+    public static String parseStageGeoms(long jobId) {
+        return """
+                CREATE TEMP TABLE osm_ingest_parsed ON COMMIT DROP AS
+                SELECT osm_id,
+                       osm_type,
+                       layer,
+                       sub_type,
+                       name,
+                       props,
+                       pg_temp.try_geom_4326(wkt) AS geom
+                  FROM osm_feature_stage
+                 WHERE job_id = %d
+                   AND wkt IS NOT NULL
+                   AND wkt <> ''
+                """.formatted(jobId);
+    }
+
+    public static String insertParsed(String table) {
+        return """
+                INSERT INTO %s (id, osm_id, osm_type, layer, sub_type, name, props, geom, region_code, job_id)
+                SELECT nextval('osm_feature_id_seq'),
+                       osm_id,
+                       osm_type,
+                       layer,
+                       sub_type,
+                       NULLIF(name, ''),
+                       CASE WHEN props IS NULL OR props = '' THEN NULL ELSE CAST(props AS jsonb) END,
+                       geom,
+                       ?,
+                       ?
+                  FROM osm_ingest_parsed
+                 WHERE geom IS NOT NULL
+                """.formatted(table);
+    }
+
+    public static String selectUnparsed() {
+        return """
+                SELECT osm_id, osm_type, layer, sub_type
+                  FROM osm_ingest_parsed
+                 WHERE geom IS NULL
+                """;
+    }
+
     public static List<String> indexBuild(String table) {
         return List.of(
                 "ALTER TABLE " + table + " ADD PRIMARY KEY (id, region_code)",

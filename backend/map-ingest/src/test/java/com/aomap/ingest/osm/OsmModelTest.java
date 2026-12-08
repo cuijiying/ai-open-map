@@ -3,9 +3,11 @@ package com.aomap.ingest.osm;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -95,6 +97,54 @@ class OsmModelTest {
     }
 
     @Test
+    void closesBeijingBuildingWhenPrintedEndpointsDiffer() {
+        List<double[]> ring = beijingBuilding();
+        double[] first = ring.get(0);
+        double[] last = ring.get(ring.size() - 1);
+        assertTrue(Math.abs(first[0] - last[0]) < 1e-7);
+        assertEquals(0, Math.abs(first[1] - last[1]));
+        assertNotEquals(printed(first), printed(last));
+
+        String polygon = WktBuilder.polygon(ring);
+        assertNotNull(polygon);
+        assertRingsClosed(polygon);
+        assertTrue(polygon.startsWith("POLYGON((116.5464240 39.8540444,"));
+        assertTrue(polygon.contains("116.5464241 39.8540444"));
+        assertTrue(polygon.endsWith("116.5464240 39.8540444))"));
+
+        String relation = RelationGeometry.areaWkt(List.of(
+                ring.subList(0, 4),
+                ring.subList(3, ring.size())
+        ), List.of());
+        assertNotNull(relation);
+        assertRingsClosed(relation);
+        assertTrue(relation.contains("116.5462142 39.8536675"));
+        assertTrue(relation.contains("116.5464241 39.8540444"));
+        assertTrue(relation.endsWith("116.5464240 39.8540444))"));
+    }
+
+    @Test
+    void closesRelationHoleWhenPrintedEndpointsDiffer() {
+        double gap = (1165464241d / 1e7) - (1165464240d / 1e7);
+        assertTrue(gap > 0 && gap < 1e-7);
+        List<double[]> hole = List.of(
+                new double[]{1, 1},
+                new double[]{2, 1},
+                new double[]{2, 2},
+                new double[]{1, 2},
+                new double[]{1 + gap, 1}
+        );
+        assertNotEquals(printed(hole.get(0)), printed(hole.get(hole.size() - 1)));
+
+        String area = RelationGeometry.areaWkt(List.of(
+                List.of(point(0, 0), point(3, 0), point(3, 3), point(0, 3), point(0, 0))
+        ), List.of(hole));
+        assertNotNull(area);
+        assertTrue(area.contains("),("), area);
+        assertRingsClosed(area);
+    }
+
+    @Test
     void buildsLineAndClosedPolygon() {
         String line = WktBuilder.lineString(List.of(new double[]{117.1, 31.2}, new double[]{117.2, 31.3}));
         assertEquals("LINESTRING(117.1000000 31.2000000,117.2000000 31.3000000)", line);
@@ -119,5 +169,50 @@ class OsmModelTest {
 
     private static double[] point(double lon, double lat) {
         return new double[]{lon, lat};
+    }
+
+    private static double[] e7(long lonE7, long latE7) {
+        return new double[]{lonE7 / 1e7, latE7 / 1e7};
+    }
+
+    /**
+     * 北京建筑 way 1583906683。两端经度差小于 1e-7，但按 7 位小数写出后并不相同。
+     */
+    private static List<double[]> beijingBuilding() {
+        return List.of(
+                e7(1165464240L, 398540444L),
+                e7(1165464160L, 398536650L),
+                e7(1165462142L, 398536675L),
+                e7(1165462223L, 398540435L),
+                e7(1165459842L, 398540424L),
+                e7(1165459836L, 398541288L),
+                e7(1165464234L, 398541308L),
+                e7(1165464241L, 398540444L)
+        );
+    }
+
+    private static String printed(double[] point) {
+        return String.format(Locale.ROOT, "%.7f %.7f", point[0], point[1]);
+    }
+
+    private static void assertRingsClosed(String wkt) {
+        int rings = 0;
+        for (int i = 0; i < wkt.length(); i++) {
+            if (wkt.charAt(i) != '(') {
+                continue;
+            }
+            int next = i + 1;
+            if (next >= wkt.length() || wkt.charAt(next) == '(') {
+                continue;
+            }
+            int end = wkt.indexOf(')', next);
+            String ring = wkt.substring(next, end);
+            int comma = ring.indexOf(',');
+            assertTrue(comma > 0, ring);
+            assertEquals(ring.substring(0, comma), ring.substring(ring.lastIndexOf(',') + 1), wkt);
+            rings++;
+            i = end;
+        }
+        assertTrue(rings > 0, wkt);
     }
 }
