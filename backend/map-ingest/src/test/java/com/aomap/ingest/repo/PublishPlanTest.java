@@ -3,6 +3,7 @@ package com.aomap.ingest.repo;
 import com.aomap.common.geo.RegionSelection;
 import org.junit.jupiter.api.Test;
 
+import java.sql.SQLException;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -30,8 +31,30 @@ class PublishPlanTest {
         assertTrue(sql.contains("INSERT INTO osm_feature_b_zhejiang"));
         assertTrue(sql.contains("FROM osm_feature_stage"));
         assertTrue(sql.contains("job_id = ?"));
+        assertTrue(sql.contains("ST_GeomFromText"));
         assertFalse(sql.contains("DELETE FROM osm_feature"));
         assertFalse(sql.contains("TRUNCATE osm_feature"));
+    }
+
+    @Test
+    void invalidGeometryIsSkippedInsteadOfFailingTheProvince() {
+        String sql = PublishSql.insertParsed("osm_feature_b_beijing");
+        assertTrue(sql.contains("INSERT INTO osm_feature_b_beijing"));
+        assertTrue(sql.contains("FROM osm_ingest_parsed"));
+        assertTrue(sql.contains("WHERE geom IS NOT NULL"));
+        assertFalse(sql.contains("DELETE FROM osm_feature"));
+        assertFalse(sql.contains("TRUNCATE"));
+        assertTrue(PublishSql.tryGeomFunction().contains("ST_GeomFromText"));
+        assertTrue(PublishSql.tryGeomFunction().contains("RETURN NULL"));
+        assertTrue(PublishSql.parseStageGeoms(7).contains("job_id = 7"));
+        assertTrue(PublishSql.selectUnparsed().contains("WHERE geom IS NULL"));
+
+        SQLException geometry = new SQLException("""
+                ERROR: geometry contains non-closed rings
+                  Hint: "...5464241 39.8540444))" <-- parse error at position 210 within geometry""");
+        assertTrue(FeatureRepository.isGeometryParseFailure(geometry));
+        assertTrue(FeatureRepository.isGeometryParseFailure(new IllegalStateException("写入发布缓冲失败", geometry)));
+        assertFalse(FeatureRepository.isGeometryParseFailure(new SQLException("relation \"osm_feature_b_beijing\" does not exist")));
     }
 
     @Test

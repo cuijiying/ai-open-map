@@ -157,6 +157,10 @@ public final class RelationGeometry {
         return cleaned;
     }
 
+    /**
+     * 拼接仍用 1e-7 容差，避免差一个末位的端点把整圈丢掉。
+     * 写出时由 {@link WktBuilder} 按 7 位小数补上真正重合的闭合点。
+     */
     private static boolean closed(List<double[]> ring) {
         return ring.size() >= 4 && same(ring.get(0), ring.get(ring.size() - 1));
     }
